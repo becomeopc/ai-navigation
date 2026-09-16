@@ -385,6 +385,14 @@ const defaultWebsites: WebsiteInput[] = [
     thumbnail: 'https://www.opus.pro/favicon.ico',
     status: 'approved',
   },
+  {
+    title: 'AI Tools Radar',
+    url: 'https://aitoolsradar.com',
+    description: 'AI 工具发现、产品对比、行业资讯和每日 Newsletter 平台。',
+    category_slug: 'ai-tools',
+    thumbnail: 'https://aitoolsradar.com/favicon.ico',
+    status: 'approved',
+  },
 
   // 大模型 / 平台（llm）
   {
