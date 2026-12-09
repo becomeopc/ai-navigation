@@ -201,7 +201,7 @@ export default function AboutPage() {
             我们欢迎各种形式的贡献，无论是提交新的AI工具、改进网站功能，还是提供建议和反馈。
           </p>
           <a
-            href="https://github.com/liyown/ai-navigation"
+            href="https://github.com/becomeopc/ai-navigation"
             target="_blank"
             rel="noopener noreferrer"
             className="inline-flex items-center gap-2 px-6 py-2.5 rounded-lg bg-primary/10 hover:bg-primary/15 text-primary transition-colors duration-500 group"

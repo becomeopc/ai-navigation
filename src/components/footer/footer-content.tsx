@@ -174,7 +174,7 @@ export default function FooterContent({
 
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
             <a
-              href="https://github.com/liyown/ai-navigation"
+              href="https://github.com/becomeopc/ai-navigation"
               target="_blank"
               rel="noopener noreferrer"
               className="hover:text-foreground transition-colors"

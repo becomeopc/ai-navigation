@@ -2,19 +2,19 @@
 
 在人工智能快速发展的今天，各类 AI 工具和资源如雨后春笋般涌现。然而，如何在众多选择中找到最适合自己的 AI 工具，成为了许多用户面临的难题。今天为大家介绍一个开源项目 —— AI-NAV，这是一个专注于 AI 领域的现代化导航平台。
 
-> 🔗 项目地址: [GitHub - AI-NAV](https://github.com/liyown/ai-navigation)  
+> 🔗 项目地址: [GitHub - AI-NAV](https://github.com/becomeopc/ai-navigation)  
 > 🌐 在线预览: [https://ainavix.com](https://ainavix.com)
 
 ## 界面展示
 
 ### 首页预览
 
-![首页展示](https://github.com/liyown/ai-navigation/raw/main/public/image.png)
+![首页展示](https://github.com/becomeopc/ai-navigation/raw/main/public/image.png)
 _简洁现代的首页设计，展示分类导航和精选 AI 工具_
 
 ### 深色模式
 
-![深色模式](https://github.com/liyown/ai-navigation/raw/main/public/dark.png)
+![深色模式](https://github.com/becomeopc/ai-navigation/raw/main/public/dark.png)
 _支持深色模式，呵护夜间使用者的眼睛_
 
 ## 项目亮点
