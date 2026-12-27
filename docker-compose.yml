@@ -20,6 +20,7 @@ services:
       - EMBEDDING_API_KEY=${EMBEDDING_API_KEY:-}
       - EMBEDDING_MODEL=${EMBEDDING_MODEL:-}
       - GITHUB_TOKEN=${GITHUB_TOKEN:-}
+      - AUTO_SYNC_INTERVAL_MINUTES=${AUTO_SYNC_INTERVAL_MINUTES:-360}
     volumes:
       - ai_nav_data:/app/data
 

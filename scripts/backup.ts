@@ -6,7 +6,7 @@ async function main() {
   const ctx = await getDbContext();
   if (!ctx.url.startsWith("file:")) {
     console.log(
-      `Remote Turso URL detected (${ctx.url}); use \`turso db shell\` or Turso snapshots for remote backups.`,
+      `Remote database detected (${ctx.url}); use \`cf d1 export\` or provider snapshots for remote backups.`,
     );
     closeDatabase();
     return;

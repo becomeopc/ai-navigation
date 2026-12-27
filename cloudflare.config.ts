@@ -6,12 +6,37 @@ function hostEnv(name: string): string {
   return proc?.env?.[name] ?? "";
 }
 
+const OPTIONAL_SECRET_NAMES = [
+  "ADMIN_API_TOKEN",
+  "ANTHROPIC_API_KEY",
+  "OPENAI_API_KEY",
+  "EMBEDDING_API_KEY",
+  "GITHUB_TOKEN",
+] as const;
+
+function buildOptionalSecrets(): Record<string, ReturnType<typeof bindings.secret>> {
+  const explicitList = new Set(
+    hostEnv("CF_OPTIONAL_SECRETS")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean),
+  );
+  const out: Record<string, ReturnType<typeof bindings.secret>> = {};
+  for (const name of OPTIONAL_SECRET_NAMES) {
+    if (hostEnv(name) || explicitList.has(name)) {
+      out[name] = bindings.secret();
+    }
+  }
+  return out;
+}
+
 export default defineConfig({
   worker: {
     name: hostEnv("CF_WORKER_NAME") || "ai-navigation",
     compatibilityDate: "2026-10-23",
     compatibilityFlags: ["nodejs_compat"],
     entrypoint,
+    domains: [hostEnv("CF_CUSTOM_DOMAIN") || "ainav.becomeopc.com"],
     assets: {
       htmlHandling: "none",
       notFoundHandling: "none",
@@ -27,24 +52,23 @@ export default defineConfig({
     },
     env: {
       ASSETS: bindings.assets(),
-      PUBLIC_ORIGIN: bindings.text(hostEnv("PUBLIC_ORIGIN") || "https://ainav.example.com"),
-      DATABASE_URL: bindings.secret(),
-      DATABASE_AUTH_TOKEN: bindings.secret(),
+      DB: bindings.d1({ name: hostEnv("CF_D1_DATABASE_NAME") || "ai-navigation-db" }),
+      AI: bindings.ai(),
+      CF_AI_MODEL: bindings.text(
+        hostEnv("CF_AI_MODEL") || "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      ),
+      PUBLIC_ORIGIN: bindings.text(hostEnv("PUBLIC_ORIGIN") || "https://ainav.becomeopc.com"),
       ADMIN_PASSWORD: bindings.secret(),
       JWT_SECRET: bindings.secret(),
-      ADMIN_API_TOKEN: bindings.secret(),
-      ANTHROPIC_API_KEY: bindings.secret(),
       OPENAI_BASE_URL: bindings.text(hostEnv("OPENAI_BASE_URL")),
-      OPENAI_API_KEY: bindings.secret(),
       OPENAI_MODEL: bindings.text(hostEnv("OPENAI_MODEL")),
-      EMBEDDING_API_KEY: bindings.secret(),
       EMBEDDING_BASE_URL: bindings.text(hostEnv("EMBEDDING_BASE_URL")),
       EMBEDDING_MODEL: bindings.text(hostEnv("EMBEDDING_MODEL")),
-      GITHUB_TOKEN: bindings.secret(),
+      ...buildOptionalSecrets(),
     },
     triggers: [
-      // Daily automated data-source & link health sync at 03:00 UTC
-      triggers.scheduled({ schedule: "0 3 * * *" }),
+      // Automated 6-source data & link health sync every 6 hours
+      triggers.scheduled({ schedule: "0 */6 * * *" }),
     ],
   },
 });

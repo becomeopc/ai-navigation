@@ -9,8 +9,8 @@ export function AppFooter({
   footerLinks: FooterLinkDTO[];
 }) {
   return (
-    <footer className="border-t border-border-subtle bg-shell/60">
-      <div className="container-app py-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between text-xs text-muted-foreground">
+    <footer className="mt-8 border-t border-border-subtle bg-shell/50">
+      <div className="container-app py-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between text-xs text-muted-foreground">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
           <span className="font-medium text-foreground-secondary">{settings.copyright}</span>
           {settings.icpBeian && (
@@ -28,16 +28,19 @@ export function AppFooter({
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
           <a
             href="/llms.txt"
-            className="font-mono text-[11px] hover:text-foreground transition-colors"
+            className="font-mono text-[11px] text-subtle-foreground hover:text-foreground transition-colors"
           >
             llms.txt
           </a>
-          <Link to="/mcp" className="font-mono text-[11px] hover:text-foreground transition-colors">
+          <Link
+            to="/mcp"
+            className="font-mono text-[11px] text-subtle-foreground hover:text-foreground transition-colors"
+          >
             /api/mcp
           </Link>
           <a
             href="/rss.xml"
-            className="font-mono text-[11px] hover:text-foreground transition-colors"
+            className="font-mono text-[11px] text-subtle-foreground hover:text-foreground transition-colors"
           >
             rss.xml
           </a>
@@ -47,7 +50,7 @@ export function AppFooter({
               href={link.url}
               target={link.isExternal ? "_blank" : undefined}
               rel={link.isExternal ? "noopener noreferrer" : undefined}
-              className="hover:text-foreground transition-colors"
+              className="text-muted-foreground hover:text-foreground transition-colors"
             >
               {link.title}
             </a>

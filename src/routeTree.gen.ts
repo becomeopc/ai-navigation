@@ -38,6 +38,7 @@ import { Route as ApiV1ToolsRouteImport } from './routes/api/v1/tools'
 import { Route as ApiV1TrendingRouteImport } from './routes/api/v1/trending'
 import { Route as ApiAdminCategoriesIdRouteImport } from './routes/api/admin/categories.$id'
 import { Route as ApiAdminFooterLinksIdRouteImport } from './routes/api/admin/footer-links.$id'
+import { Route as ApiAdminSourcesSlugRouteImport } from './routes/api/admin/sources.$slug'
 import { Route as ApiAdminToolsIdRouteImport } from './routes/api/admin/tools.$id'
 import { Route as ApiToolsIdLikeRouteImport } from './routes/api/tools/$id.like'
 import { Route as ApiToolsIdVisitRouteImport } from './routes/api/tools/$id.visit'
@@ -188,6 +189,11 @@ const ApiAdminFooterLinksIdRoute = ApiAdminFooterLinksIdRouteImport.update({
   path: '/$id',
   getParentRoute: () => ApiAdminFooterLinksRoute,
 } as any)
+const ApiAdminSourcesSlugRoute = ApiAdminSourcesSlugRouteImport.update({
+  id: '/api/admin/sources/$slug',
+  path: '/api/admin/sources/$slug',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiAdminToolsIdRoute = ApiAdminToolsIdRouteImport.update({
   id: '/$id',
   path: '/$id',
@@ -239,6 +245,7 @@ export interface FileRoutesByFullPath {
   '/api/v1/trending': typeof ApiV1TrendingRoute
   '/api/admin/categories/$id': typeof ApiAdminCategoriesIdRoute
   '/api/admin/footer-links/$id': typeof ApiAdminFooterLinksIdRoute
+  '/api/admin/sources/$slug': typeof ApiAdminSourcesSlugRoute
   '/api/admin/tools/$id': typeof ApiAdminToolsIdRoute
   '/api/tools/$id/like': typeof ApiToolsIdLikeRoute
   '/api/tools/$id/visit': typeof ApiToolsIdVisitRoute
@@ -274,6 +281,7 @@ export interface FileRoutesByTo {
   '/api/v1/trending': typeof ApiV1TrendingRoute
   '/api/admin/categories/$id': typeof ApiAdminCategoriesIdRoute
   '/api/admin/footer-links/$id': typeof ApiAdminFooterLinksIdRoute
+  '/api/admin/sources/$slug': typeof ApiAdminSourcesSlugRoute
   '/api/admin/tools/$id': typeof ApiAdminToolsIdRoute
   '/api/tools/$id/like': typeof ApiToolsIdLikeRoute
   '/api/tools/$id/visit': typeof ApiToolsIdVisitRoute
@@ -310,6 +318,7 @@ export interface FileRoutesById {
   '/api/v1/trending': typeof ApiV1TrendingRoute
   '/api/admin/categories/$id': typeof ApiAdminCategoriesIdRoute
   '/api/admin/footer-links/$id': typeof ApiAdminFooterLinksIdRoute
+  '/api/admin/sources/$slug': typeof ApiAdminSourcesSlugRoute
   '/api/admin/tools/$id': typeof ApiAdminToolsIdRoute
   '/api/tools/$id/like': typeof ApiToolsIdLikeRoute
   '/api/tools/$id/visit': typeof ApiToolsIdVisitRoute
@@ -347,6 +356,7 @@ export interface FileRouteTypes {
     | '/api/v1/trending'
     | '/api/admin/categories/$id'
     | '/api/admin/footer-links/$id'
+    | '/api/admin/sources/$slug'
     | '/api/admin/tools/$id'
     | '/api/tools/$id/like'
     | '/api/tools/$id/visit'
@@ -382,6 +392,7 @@ export interface FileRouteTypes {
     | '/api/v1/trending'
     | '/api/admin/categories/$id'
     | '/api/admin/footer-links/$id'
+    | '/api/admin/sources/$slug'
     | '/api/admin/tools/$id'
     | '/api/tools/$id/like'
     | '/api/tools/$id/visit'
@@ -417,6 +428,7 @@ export interface FileRouteTypes {
     | '/api/v1/trending'
     | '/api/admin/categories/$id'
     | '/api/admin/footer-links/$id'
+    | '/api/admin/sources/$slug'
     | '/api/admin/tools/$id'
     | '/api/tools/$id/like'
     | '/api/tools/$id/visit'
@@ -451,6 +463,7 @@ export interface RootRouteChildren {
   ApiV1CategoriesRoute: typeof ApiV1CategoriesRoute
   ApiV1ToolsRoute: typeof ApiV1ToolsRouteWithChildren
   ApiV1TrendingRoute: typeof ApiV1TrendingRoute
+  ApiAdminSourcesSlugRoute: typeof ApiAdminSourcesSlugRoute
   ApiToolsIdLikeRoute: typeof ApiToolsIdLikeRoute
   ApiToolsIdVisitRoute: typeof ApiToolsIdVisitRoute
 }
@@ -660,6 +673,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiAdminFooterLinksIdRouteImport
       parentRoute: typeof ApiAdminFooterLinksRoute
     }
+    '/api/admin/sources/$slug': {
+      id: '/api/admin/sources/$slug'
+      path: '/api/admin/sources/$slug'
+      fullPath: '/api/admin/sources/$slug'
+      preLoaderRoute: typeof ApiAdminSourcesSlugRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/admin/tools/$id': {
       id: '/api/admin/tools/$id'
       path: '/$id'
@@ -765,6 +785,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiV1CategoriesRoute: ApiV1CategoriesRoute,
   ApiV1ToolsRoute: ApiV1ToolsRouteWithChildren,
   ApiV1TrendingRoute: ApiV1TrendingRoute,
+  ApiAdminSourcesSlugRoute: ApiAdminSourcesSlugRoute,
   ApiToolsIdLikeRoute: ApiToolsIdLikeRoute,
   ApiToolsIdVisitRoute: ApiToolsIdVisitRoute,
 }

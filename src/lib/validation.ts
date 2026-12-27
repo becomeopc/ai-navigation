@@ -149,6 +149,11 @@ export const syncTriggerSchema = z.object({
   kind: z.enum(DATA_SOURCE_KINDS).optional(),
 });
 
+export const dataSourceUpdateSchema = z.object({
+  enabled: z.boolean().optional(),
+  autoApprove: z.boolean().optional(),
+});
+
 export const settingsUpdateSchema = z.object({
   siteTitle: z.string().trim().min(1).max(80).optional(),
   siteTitleEn: z.string().trim().min(1).max(80).optional(),

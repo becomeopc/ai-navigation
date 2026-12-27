@@ -19,6 +19,15 @@ function getInitials(name: string): string {
   return cleaned.slice(0, 2).toUpperCase();
 }
 
+type ToolIconSize = "sm" | "md" | "lg" | "xl";
+
+const ICON_SIZE_STYLES: Record<ToolIconSize, { box: string; img: string; px: number }> = {
+  sm: { box: "h-8 w-8 rounded-[9px] text-[11px]", img: "h-[18px] w-[18px]", px: 18 },
+  md: { box: "h-10 w-10 rounded-[11px] text-xs", img: "h-[22px] w-[22px]", px: 22 },
+  lg: { box: "h-11 w-11 rounded-[12px] text-[13px]", img: "h-[26px] w-[26px]", px: 26 },
+  xl: { box: "h-14 w-14 rounded-[15px] text-base", img: "h-8 w-8", px: 32 },
+};
+
 export function ToolIcon({
   name,
   url,
@@ -29,15 +38,14 @@ export function ToolIcon({
   name: string;
   url: string;
   iconUrl?: string | null;
-  size?: "sm" | "md" | "lg";
+  size?: ToolIconSize;
   className?: string;
 }) {
   const domain = extractDomain(url);
-  const src =
-    iconUrl ||
-    (domain
-      ? `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=64`
-      : null);
+  const fallbackFavicon = domain
+    ? `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=64`
+    : null;
+  const src = iconUrl || fallbackFavicon;
   const imgRef = useRef<HTMLImageElement>(null);
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -50,27 +58,20 @@ export function ToolIcon({
     }
   }, []);
 
-  const dims =
-    size === "sm"
-      ? "h-8 w-8 rounded-lg text-[11px]"
-      : size === "lg"
-        ? "h-12 w-12 rounded-xl text-sm"
-        : "h-9 w-9 rounded-lg text-xs";
+  const sizeStyle = ICON_SIZE_STYLES[size];
+  const showImage = loaded && !failed;
 
   return (
     <div
       className={cn(
-        "relative shrink-0 flex items-center justify-center overflow-hidden border border-border bg-muted text-foreground-secondary font-semibold tracking-tight select-none",
-        dims,
+        "squircle-well relative shrink-0 flex items-center justify-center overflow-hidden text-foreground-secondary font-semibold tracking-tight select-none",
+        sizeStyle.box,
         className,
       )}
     >
       <span
-        aria-hidden={loaded && !failed}
-        className={cn(
-          "transition-opacity duration-150",
-          loaded && !failed ? "opacity-0" : "opacity-100",
-        )}
+        aria-hidden={showImage}
+        className={cn("transition-opacity duration-150", showImage ? "opacity-0" : "opacity-100")}
       >
         {getInitials(name)}
       </span>
@@ -82,11 +83,11 @@ export function ToolIcon({
           alt=""
           loading="lazy"
           decoding="async"
-          width={size === "lg" ? 32 : 22}
-          height={size === "lg" ? 32 : 22}
+          width={sizeStyle.px}
+          height={sizeStyle.px}
           className={cn(
-            "absolute inset-0 m-auto object-contain transition-opacity duration-150",
-            size === "lg" ? "h-7 w-7" : "h-5 w-5",
+            "absolute inset-0 m-auto rounded-[4px] object-contain transition-opacity duration-150",
+            sizeStyle.img,
             loaded ? "opacity-100" : "opacity-0",
           )}
           onLoad={() => setLoaded(true)}

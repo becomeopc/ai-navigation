@@ -6,6 +6,11 @@ import { seedDatabase } from "../src/db/seed";
 import { computeLocalVector } from "../src/db/vectors";
 import { parseClampedInt } from "../src/lib/validation";
 import {
+  DEFAULT_CF_AI_MODEL,
+  extractWorkersAiText,
+  parseJsonObjectFromText,
+} from "../src/server/ai-provider";
+import {
   ADMIN_SESSION_COOKIE,
   isAdminRequest,
   issueAdminSessionToken,
@@ -14,15 +19,19 @@ import {
 import {
   createTool,
   deleteTool,
+  getDataSources,
   getToolById,
   recordToolLike,
   recordToolVisit,
   searchTools,
+  updateDataSourcePolicy,
   updateTool,
 } from "../src/server/catalog";
+import { parseGitHubRepo } from "../src/server/effect/enrich";
 import { handleMcpRequest } from "../src/server/effect/mcp";
+import { recommendStackEffect } from "../src/server/effect/recommend";
 import { assertSafePublicUrlEffect } from "../src/server/effect/url-guard";
-import { runWithRuntimeEnv } from "../src/server/runtime-env";
+import { runWithRuntimeEnv, type WorkersAiBinding } from "../src/server/runtime-env";
 
 let ctx: DbContext;
 
@@ -291,5 +300,147 @@ describe("Boundary, Regression & Negative Security Verification", () => {
       const res = await Effect.runPromise(Effect.either(assertSafePublicUrlEffect(v)));
       expect(res._tag).toBe("Left");
     }
+  });
+
+  it("extracts GitHub repos only from real anchor tags and ignores bundled script strings", () => {
+    const htmlWithScriptNoise = `
+      <html>
+        <head><script>const credit = "https://github.com/pacocoursey/next-themes";</script></head>
+        <body><a href="https://github.com/acme-ai/acme-engine">GitHub</a></body>
+      </html>`;
+    expect(parseGitHubRepo("https://acme-ai.dev", htmlWithScriptNoise)).toBe("acme-ai/acme-engine");
+    expect(
+      parseGitHubRepo(
+        "https://docs.example.com",
+        `<script>const x="https://github.com/pacocoursey/next-themes"</script><body>No links</body>`,
+      ),
+    ).toBeNull();
+    expect(parseGitHubRepo("https://github.com/ollama/ollama", "")).toBe("ollama/ollama");
+  });
+
+  it("persists per-source enabled and autoApprove policies across all 6 data sources", async () => {
+    const sources = await getDataSources(ctx);
+    expect(sources.length).toBe(6);
+
+    const toggled = await updateDataSourcePolicy(
+      "hn-show-ai",
+      { enabled: false, autoApprove: true },
+      ctx,
+    );
+    expect(toggled?.enabled).toBe(false);
+    expect(toggled?.autoApprove).toBe(true);
+
+    // Restore original defaults
+    const restored = await updateDataSourcePolicy(
+      "hn-show-ai",
+      { enabled: true, autoApprove: false },
+      ctx,
+    );
+    expect(restored?.enabled).toBe(true);
+    expect(restored?.autoApprove).toBe(false);
+  });
+
+  it("queries native F32_BLOB(1536) vec_semantic column cleanly via vector_distance_cos", async () => {
+    const vec1536 = new Array(1536).fill(0);
+    vec1536[0] = 1;
+    const literal = `[${vec1536.join(",")}]`;
+    await ctx.client.execute({
+      sql: "UPDATE tools SET vec_semantic = vector32(?) WHERE slug = 'claude-code'",
+      args: [literal],
+    });
+    const probe = await ctx.client.execute({
+      sql: "SELECT slug, vector_distance_cos(vec_semantic, vector32(?)) AS dist FROM tools WHERE vec_semantic IS NOT NULL ORDER BY dist ASC LIMIT 1",
+      args: [literal],
+    });
+    expect(String(probe.rows[0]?.slug)).toBe("claude-code");
+    expect(Number(probe.rows[0]?.dist)).toBeLessThan(0.001);
+  });
+
+  it("supports native Cloudflare Workers AI binding with <think> stripping and strict slug grounding", async () => {
+    // 1. Response extraction across all Cloudflare Workers AI formats
+    expect(extractWorkersAiText({ response: '{"ok":true}' })).toBe('{"ok":true}');
+    expect(
+      extractWorkersAiText({
+        choices: [{ message: { content: '<think>reasoning...</think>\n```json\n{"a":1}\n```' } }],
+      }),
+    ).toContain('{"a":1}');
+    expect(
+      parseJsonObjectFromText<{ a: number }>('<think>plan</think>\n```json\n{"a":1}\n```'),
+    ).toEqual({ a: 1 });
+
+    // 2. End-to-end grounded stack recommendation via mock env.AI (hallucinated slug must be dropped)
+    let calledModel = "";
+    const mockAi: WorkersAiBinding = {
+      async run(model) {
+        calledModel = model;
+        return {
+          choices: [
+            {
+              message: {
+                content: `<think>pick grounded tools</think>
+{
+  "summary": "Cloudflare Workers AI 编排方案",
+  "workflowSummary": "Claude Code -> Ollama",
+  "picks": [
+    {"slug": "claude-code", "role": "核心编程 Agent", "reason": "端到端终端与仓库编排"},
+    {"slug": "hallucinated-nonexistent-tool", "role": "Fake", "reason": "Should be filtered out"},
+    {"slug": "ollama", "role": "本地推理底座", "reason": "离线运行开源模型"}
+  ]
+}`,
+              },
+            },
+          ],
+        };
+      },
+    };
+
+    const result = await runWithRuntimeEnv(
+      { ANTHROPIC_API_KEY: "", OPENAI_API_KEY: "" },
+      () =>
+        Effect.runPromise(
+          recommendStackEffect(
+            { query: "coding agent and local open source model", locale: "zh", limit: 3 },
+            ctx,
+          ),
+        ),
+      { ai: mockAi },
+    );
+
+    expect(calledModel).toBe(DEFAULT_CF_AI_MODEL);
+    expect(result.engine).toBe("cloudflare-ai");
+    expect(result.model).toBe(DEFAULT_CF_AI_MODEL);
+    expect(result.stack.map((s) => s.tool.slug)).toEqual(["claude-code", "ollama"]);
+
+    // 3. Automatic fallback when configured Workers AI model is deprecated/unavailable
+    const attemptedModels: string[] = [];
+    const fallbackAi: WorkersAiBinding = {
+      async run(model) {
+        attemptedModels.push(model);
+        if (model === "@cf/deprecated/model") {
+          throw new Error("AiError: Model has been deprecated");
+        }
+        return {
+          choices: [
+            {
+              message: {
+                content:
+                  '{"summary":"Fallback model OK","workflowSummary":"Claude Code","picks":[{"slug":"claude-code","role":"Agent","reason":"Grounded fallback"}]}',
+              },
+            },
+          ],
+        };
+      },
+    };
+    const fallbackRes = await runWithRuntimeEnv(
+      { ANTHROPIC_API_KEY: "", OPENAI_API_KEY: "", CF_AI_MODEL: "@cf/deprecated/model" },
+      () =>
+        Effect.runPromise(
+          recommendStackEffect({ query: "terminal coding agent", locale: "en", limit: 2 }, ctx),
+        ),
+      { ai: fallbackAi },
+    );
+    expect(attemptedModels).toEqual(["@cf/deprecated/model", DEFAULT_CF_AI_MODEL]);
+    expect(fallbackRes.engine).toBe("cloudflare-ai");
+    expect(fallbackRes.model).toBe(DEFAULT_CF_AI_MODEL);
   });
 });

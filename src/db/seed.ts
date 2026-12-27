@@ -1,4 +1,4 @@
-import type { DbContext } from "./index";
+import { type DbContext, type SqlInput, sqlVectorExpr, toSqlBool } from "./index";
 import {
   DEFAULT_CATEGORIES,
   DEFAULT_DATA_SOURCES,
@@ -15,9 +15,20 @@ export interface SeedSummary {
   skipped: boolean;
 }
 
+const BATCH_CHUNK_SIZE = 25;
+
+async function runInBatches(ctx: DbContext, statements: SqlInput[]): Promise<void> {
+  for (let i = 0; i < statements.length; i += BATCH_CHUNK_SIZE) {
+    const chunk = statements.slice(i, i + BATCH_CHUNK_SIZE);
+    await ctx.client.batch(chunk, "write");
+  }
+}
+
 /**
- * Idempotently seeds categories, 2026 curated tools (with FTS5 + F32_BLOB vectors),
+ * Idempotently seeds categories, 2026 curated tools (with FTS5 + vectors),
  * built-in data sources, site settings, and footer links.
+ * Uses chunked batches so cold-start initialization on Cloudflare D1 completes
+ * in ~5 atomic round-trips instead of 100+ sequential queries.
  */
 export async function seedDatabase(
   ctx: DbContext,
@@ -25,18 +36,44 @@ export async function seedDatabase(
 ): Promise<SeedSummary> {
   const { client } = ctx;
   const now = new Date().toISOString();
+  const vecExpr = sqlVectorExpr(ctx);
 
   if (!options.force) {
-    const existing = await client.execute("SELECT COUNT(*) AS cnt FROM tools");
-    const count = Number(existing.rows[0]?.cnt ?? 0);
-    if (count > 0) {
-      return { categories: 0, tools: count, sources: 0, skipped: true };
+    // Single lightweight read first so Worker cold starts incur zero D1 writes when already seeded
+    const countsRes = await client.execute(
+      `SELECT
+        (SELECT COUNT(*) FROM tools) AS tools_cnt,
+        (SELECT COUNT(*) FROM data_sources) AS sources_cnt`,
+    );
+    const toolsCount = Number(countsRes.rows[0]?.tools_cnt ?? 0);
+    const sourcesCount = Number(countsRes.rows[0]?.sources_cnt ?? 0);
+
+    if (sourcesCount < DEFAULT_DATA_SOURCES.length) {
+      await runInBatches(
+        ctx,
+        DEFAULT_DATA_SOURCES.map((src) => ({
+          sql: `INSERT INTO data_sources (slug, name, kind, endpoint, config_json, enabled, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, 1, ?, ?)
+                ON CONFLICT(slug) DO NOTHING`,
+          args: [src.slug, src.name, src.kind, src.endpoint, JSON.stringify(src.config), now, now],
+        })),
+      );
+    }
+
+    if (toolsCount > 0) {
+      return {
+        categories: 0,
+        tools: toolsCount,
+        sources: DEFAULT_DATA_SOURCES.length,
+        skipped: true,
+      };
     }
   }
 
-  // 1. Upsert categories
-  for (const cat of DEFAULT_CATEGORIES) {
-    await client.execute({
+  // 1. Upsert categories in a single batch
+  await runInBatches(
+    ctx,
+    DEFAULT_CATEGORIES.map((cat) => ({
       sql: `INSERT INTO categories (slug, name, name_en, description, description_en, icon, sort_order, created_at, updated_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(slug) DO UPDATE SET
@@ -58,8 +95,8 @@ export async function seedDatabase(
         now,
         now,
       ],
-    });
-  }
+    })),
+  );
 
   const catRows = await client.execute("SELECT id, slug FROM categories");
   const catMap = new Map<string, number>();
@@ -67,8 +104,8 @@ export async function seedDatabase(
     catMap.set(String(row.slug), Number(row.id));
   }
 
-  // 2. Upsert curated 2026 tools with native F32_BLOB(64) vectors + FTS5 entries
-  let toolsInserted = 0;
+  // 2. Upsert curated 2026 tools with portable/native vectors in chunked batches
+  const toolStatements: SqlInput[] = [];
   for (const tool of DEFAULT_TOOLS) {
     const categoryId = catMap.get(tool.categorySlug);
     if (!categoryId) continue;
@@ -92,7 +129,7 @@ export async function seedDatabase(
     });
     const vecLiteral = serializeVectorLiteral(computeLocalVector(embedText));
 
-    await client.execute({
+    toolStatements.push({
       sql: `INSERT INTO tools (
               slug, name, tagline, tagline_en, description, description_en, url, icon_url,
               category_id, resource_type, pricing, tags_json, platforms_json, capabilities_json,
@@ -106,7 +143,7 @@ export async function seedDatabase(
               ?, ?, ?, ?, ?,
               ?, ?, ?, ?, ?, ?,
               'approved', ?, ?, 'curated', 'healthy', ?, ?,
-              vector32(?), ?, ?
+              ${vecExpr}, ?, ?
             )
             ON CONFLICT(slug) DO UPDATE SET
               name = excluded.name,
@@ -151,18 +188,18 @@ export async function seedDatabase(
         JSON.stringify(tool.tags),
         JSON.stringify(tool.platforms),
         JSON.stringify(tool.capabilities),
-        tool.openSource ? 1 : 0,
-        tool.mcpSupport ? 1 : 0,
-        tool.apiAvailable ? 1 : 0,
-        tool.localFirst ? 1 : 0,
-        tool.chineseFriendly ? 1 : 0,
+        toSqlBool(tool.openSource),
+        toSqlBool(tool.mcpSupport),
+        toSqlBool(tool.apiAvailable),
+        toSqlBool(tool.localFirst),
+        toSqlBool(tool.chineseFriendly),
         tool.githubRepo ?? null,
         tool.githubStars ?? 0,
         tool.license ?? null,
         tool.installCommand ?? null,
         tool.docsUrl ?? null,
         tool.llmsTxtUrl ?? null,
-        tool.featured ? 1 : 0,
+        toSqlBool(tool.featured),
         tool.editorialNote ?? null,
         tool.visits ?? 0,
         tool.likes ?? 0,
@@ -171,15 +208,15 @@ export async function seedDatabase(
         now,
       ],
     });
-    toolsInserted += 1;
   }
+  await runInBatches(ctx, toolStatements);
 
-  // 3. Rebuild FTS5 index cleanly from live tools + categories
+  // 3. Rebuild FTS5 index atomically from live tools + categories
   await rebuildFtsIndex(ctx);
 
-  // 4. Upsert default data sources
-  for (const src of DEFAULT_DATA_SOURCES) {
-    await client.execute({
+  // 4. Upsert default data sources, settings, and footer links in a single batch
+  const metaStatements: SqlInput[] = [
+    ...DEFAULT_DATA_SOURCES.map((src) => ({
       sql: `INSERT INTO data_sources (slug, name, kind, endpoint, config_json, enabled, created_at, updated_at)
             VALUES (?, ?, ?, ?, ?, 1, ?, ?)
             ON CONFLICT(slug) DO UPDATE SET
@@ -189,56 +226,51 @@ export async function seedDatabase(
               config_json = excluded.config_json,
               updated_at = excluded.updated_at`,
       args: [src.slug, src.name, src.kind, src.endpoint, JSON.stringify(src.config), now, now],
-    });
-  }
-
-  // 5. Upsert default settings (only insert missing keys so admin edits persist)
-  for (const [key, value] of Object.entries(DEFAULT_SETTINGS)) {
-    await client.execute({
+    })),
+    ...Object.entries(DEFAULT_SETTINGS).map(([key, value]) => ({
       sql: `INSERT INTO settings (key, value, updated_at)
             VALUES (?, ?, ?)
             ON CONFLICT(key) DO NOTHING`,
       args: [key, value, now],
-    });
-  }
-
-  // 6. Upsert default footer links
-  for (const link of DEFAULT_FOOTER_LINKS) {
-    await client.execute({
+    })),
+    ...DEFAULT_FOOTER_LINKS.map((link) => ({
       sql: `INSERT INTO footer_links (title, url, sort_order, is_external, created_at)
             VALUES (?, ?, ?, 1, ?)
             ON CONFLICT(url) DO NOTHING`,
       args: [link.title, link.url, link.sortOrder, now],
-    });
-  }
+    })),
+  ];
+  await runInBatches(ctx, metaStatements);
 
   return {
     categories: DEFAULT_CATEGORIES.length,
-    tools: toolsInserted,
+    tools: toolStatements.length,
     sources: DEFAULT_DATA_SOURCES.length,
     skipped: false,
   };
 }
 
 export async function rebuildFtsIndex(ctx: DbContext): Promise<void> {
-  const { client } = ctx;
-  await client.execute("DELETE FROM tools_fts");
-  await client.execute(`
-    INSERT INTO tools_fts (rowid, name, tagline, tagline_en, description, description_en, tags, category_slug, url, github_repo)
-    SELECT
-      t.id,
-      t.name,
-      t.tagline,
-      t.tagline_en,
-      t.description,
-      t.description_en,
-      t.tags_json,
-      c.slug,
-      t.url,
-      COALESCE(t.github_repo, '')
-    FROM tools t
-    JOIN categories c ON c.id = t.category_id
-  `);
+  await ctx.client.batch(
+    [
+      "DELETE FROM tools_fts",
+      `INSERT INTO tools_fts (rowid, name, tagline, tagline_en, description, description_en, tags, category_slug, url, github_repo)
+       SELECT
+         t.id,
+         t.name,
+         t.tagline,
+         t.tagline_en,
+         t.description,
+         t.description_en,
+         t.tags_json,
+         c.slug,
+         t.url,
+         COALESCE(t.github_repo, '')
+       FROM tools t
+       JOIN categories c ON c.id = t.category_id`,
+    ],
+    "write",
+  );
 }
 
 let seededOnce = false;

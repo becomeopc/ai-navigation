@@ -11,13 +11,15 @@ Built with **TanStack Start · React 19 · Vite 8 · Bun · Biome · Tailwind CS
   - Agents connect directly over **Streamable HTTP MCP (`/api/mcp`)**, `/llms.txt`, `/llms-full.txt`, `/api/v1/*`, per-tool Markdown (`/api/v1/tools/$slug?format=md`), and `/rss.xml`.
 - **Zero-Key Graceful Intelligence**:
   - Works out of the box with zero API keys using native libSQL `F32_BLOB(64)` bilingual concept vectors + FTS5 BM25 RRF fusion.
-  - Optionally configure `ANTHROPIC_API_KEY` (official `@anthropic-ai/sdk`) or any OpenAI-compatible endpoint (`OPENAI_BASE_URL` + `OPENAI_API_KEY` for OpenRouter, DeepSeek, Ollama, SiliconFlow) for LLM-orchestrated stack reasoning and URL summarization.
-- **Live Data Sources (Effect-TS Pipelines)**:
-  - Curated 2026 catalog (10 categories, 52+ modern tools across coding agents, MCP, local inference, multimodal models).
-  - 4 built-in Effect-TS sync adapters with bounded concurrency, retries, and `sync_runs` audit trails: **GitHub Stars & Trending**, **Official MCP Registry**, **OpenRouter Live Models**, and **SSRF-Safe Link & `/llms.txt` Health Monitor**.
+  - On **Cloudflare Workers**, automatically activates the native **Workers AI (`env.AI`)** binding (`@cf/meta/llama-3.3-70b-instruct-fp8-fast` by default, 10,000 free Neurons/day, zero external API keys) for `/discover` stack reasoning and `/submit` URL enrichment.
+  - Optionally override with `ANTHROPIC_API_KEY` (official `@anthropic-ai/sdk`) or any OpenAI-compatible endpoint (`OPENAI_BASE_URL` + `OPENAI_API_KEY` for Google AI Studio, Groq, OpenRouter, DeepSeek, Ollama, SiliconFlow).
+- **Live Automated Data Sources (6 Effect-TS Pipelines)**:
+  - Curated 2026 baseline catalog (10 categories, 84+ modern tools across coding agents, MCP, local inference, multimodal models).
+  - 6 built-in Effect-TS sync adapters with bounded concurrency, retries, configurable `autoApprove` quality gates, and `sync_runs` audit trails: **GitHub Stars & Multi-Topic AI Trending**, **Official MCP Registry**, **OpenRouter Live Models**, **Hugging Face Trending Models & Spaces**, **Hacker News Show HN (AI)**, and **SSRF-Safe Link & `/llms.txt` Health Monitor**.
+  - 3 hands-free schedulers: Cloudflare Workers Cron (`0 */6 * * *`), Bun/Docker built-in background interval (`AUTO_SYNC_INTERVAL_MINUTES=360`), and GitHub Actions scheduled webhook (`.github/workflows/sync.yml`).
 - **Dual Deployment**:
+  - **100% Native Cloudflare Stack**: **Cloudflare Workers + Cloudflare D1 (`env.DB`) + Cloudflare Workers AI (`env.AI`) + Cron Triggers (`0 */6 * * *`)** — zero third-party database or LLM accounts required. Schema & curated 84+ tools auto-initialize idempotently on first request.
   - **Local / Docker Self-Hosting**: Zero external database needed (`DATABASE_URL="file:./data/ai-navigation.db"`).
-  - **Cloudflare Workers + Turso**: Native `workerd` compatibility via `@cloudflare/vite-plugin`, `cloudflare.config.ts` (including daily Cron Trigger), and `@libsql/client/web`.
 
 ## Quick Start (Local / Bun)
 
@@ -34,9 +36,11 @@ Open `http://localhost:3000`. Sign in to `/admin` using your `ADMIN_PASSWORD` fr
 
 ## Connect AI Agents via MCP
 
+Live instance: **https://ainav.becomeopc.com**
+
 ### Claude Code
 ```bash
-claude mcp add --transport http ai-nav http://localhost:3000/api/mcp
+claude mcp add --transport http ai-nav https://ainav.becomeopc.com/api/mcp
 ```
 
 ### Cursor / Claude Desktop
@@ -44,7 +48,7 @@ claude mcp add --transport http ai-nav http://localhost:3000/api/mcp
 {
   "mcpServers": {
     "ai-nav": {
-      "url": "http://localhost:3000/api/mcp"
+      "url": "https://ainav.becomeopc.com/api/mcp"
     }
   }
 }
@@ -63,18 +67,33 @@ docker compose up -d --build
 
 Persistent SQLite data lives in `/app/data/ai-navigation.db` with built-in `/api/health` checks. Run online atomic backups with `bun run db:backup` and manual/cron syncs with `bun run sync`.
 
-### Cloudflare Workers + Turso
+### Cloudflare Workers + Cloudflare D1 + Workers AI (100% Native, Zero Third-Party Accounts)
 
-1. Create a Turso database and set `DATABASE_URL` (`libsql://...`) and `DATABASE_AUTH_TOKEN` secrets via `cf secret`.
-2. Set `ADMIN_PASSWORD` and `JWT_SECRET` (and optional `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `GITHUB_TOKEN`).
-3. Build and deploy:
+`cloudflare.config.ts` binds **Cloudflare D1 (`DB: bindings.d1(...)`)**, **Cloudflare Workers AI (`AI: bindings.ai()`)**, Custom Domain (`ainav.becomeopc.com`), and **Cron Triggers (`0 */6 * * *`)** natively — no external database or LLM API keys are needed to run the full stack within Cloudflare's free tiers.
+
+1. Create a gitignored `.env.prod` with at least the two required secrets:
 
 ```bash
-bun run build:cf
-bun run deploy:cf
+ADMIN_PASSWORD="your-strong-password"
+JWT_SECRET="at-least-32-random-characters"
 ```
 
-Cloudflare Cron Trigger (`0 3 * * *`) automatically executes the Effect-TS data-source and health sync pipeline.
+2. Deploy (uploads secrets atomically and auto-provisions/binds `ai-navigation-db` D1 & Custom Domain):
+
+```bash
+bash scripts/deploy-cf.sh
+```
+
+Or update individual secrets later with:
+
+```bash
+bunx cf workers secrets update ADMIN_PASSWORD --worker ai-navigation
+bunx cf workers secrets update JWT_SECRET --worker ai-navigation
+```
+
+Optional overrides: `CF_CUSTOM_DOMAIN` / `PUBLIC_ORIGIN`, `GITHUB_TOKEN` (set `CF_OPTIONAL_SECRETS=GITHUB_TOKEN`), `CF_AI_MODEL` / `ANTHROPIC_API_KEY` / `OPENAI_API_KEY`.
+
+On the first request, the Worker automatically creates the D1 schema (including SQLite FTS5) and seeds the curated 2026 catalog in chunked atomic batches. Every 6 hours, the Cron Trigger runs the 6-source Effect-TS data sync and link health pipeline within Cloudflare Workers' subrequest budget directly against D1.
 
 ## Verification
 

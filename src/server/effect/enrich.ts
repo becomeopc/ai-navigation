@@ -1,6 +1,6 @@
-import Anthropic from "@anthropic-ai/sdk";
 import { Effect } from "effect";
 import type { EnrichedUrlMetadata, PricingTier, ResourceType } from "~/lib/types";
+import { completeStructuredJson } from "../ai-provider";
 import { getRuntimeEnv } from "../runtime-env";
 import type { NetworkFetchError, SsrfBlockedError, UpstreamRateLimitError } from "./errors";
 import { normalizePublicUrl, safeFetchEffect } from "./url-guard";
@@ -27,6 +27,14 @@ function extractMeta(html: string, attrName: string, attrVal: string): string {
     if (m?.[1]) return decodeEntities(m[1]);
   }
   return "";
+}
+
+function extractSiteName(html: string): string {
+  return (
+    extractMeta(html, "property", "og:site_name") ||
+    extractMeta(html, "name", "application-name") ||
+    ""
+  );
 }
 
 function extractTitle(html: string): string {
@@ -65,17 +73,115 @@ function extractIcon(html: string, baseUrl: string): string | null {
   return null;
 }
 
-function parseGitHubRepo(url: string, html: string): string | null {
+const IGNORED_GITHUB_OWNERS = new Set([
+  "sponsors",
+  "features",
+  "login",
+  "signup",
+  "settings",
+  "marketplace",
+  "pricing",
+  "about",
+  "orgs",
+  "topics",
+  "trending",
+  "pacocoursey",
+  "vercel",
+  "tailwindlabs",
+  "radix-ui",
+]);
+
+/**
+ * Extracts a GitHub `owner/repo` strictly from the target URL itself or from real
+ * `<a href="https://github.com/...">` links after stripping `<script>` / `<style>`
+ * blocks so bundled dependency credits are never mistaken for the product's repo.
+ */
+export function parseGitHubRepo(url: string, html: string): string | null {
   const parsed = new URL(url);
   if (parsed.hostname === "github.com" || parsed.hostname === "www.github.com") {
     const segs = parsed.pathname.split("/").filter(Boolean);
-    if (segs.length >= 2) return `${segs[0]}/${segs[1]}`;
+    if (segs.length >= 2 && !IGNORED_GITHUB_OWNERS.has(segs[0].toLowerCase())) {
+      return `${segs[0]}/${segs[1].replace(/\.git$/, "")}`;
+    }
+    return null;
   }
-  const ghMatch = html.match(/https?:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)/i);
-  if (ghMatch?.[1] && !ghMatch[1].startsWith("sponsors/")) {
-    return ghMatch[1].replace(/\.git$/, "");
+
+  const stripped = html
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ");
+
+  const anchorRe =
+    /<a\b[^>]*href=["']https?:\/\/(?:www\.)?github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)(?:[/?#"']|$)/gi;
+  const hostStem =
+    parsed.hostname
+      .replace(/^www\./, "")
+      .split(".")[0]
+      ?.toLowerCase() ?? "";
+
+  const candidates: string[] = [];
+  for (const match of stripped.matchAll(anchorRe)) {
+    const owner = match[1];
+    const repo = match[2].replace(/\.git$/, "");
+    if (!owner || !repo) continue;
+    if (IGNORED_GITHUB_OWNERS.has(owner.toLowerCase())) continue;
+    const full = `${owner}/${repo}`;
+    // Prefer a repo whose owner or name matches the site domain stem
+    if (
+      hostStem.length >= 3 &&
+      (owner.toLowerCase().includes(hostStem) || repo.toLowerCase().includes(hostStem))
+    ) {
+      return full;
+    }
+    candidates.push(full);
   }
-  return null;
+
+  return candidates[0] ?? null;
+}
+
+function cleanProductName(params: {
+  url: string;
+  siteName: string;
+  rawTitle: string;
+  githubRepo: string | null;
+  ghApiName?: string;
+}): string {
+  const parsed = new URL(params.url);
+  const isGitHubUrl = parsed.hostname === "github.com" || parsed.hostname === "www.github.com";
+
+  if (isGitHubUrl && params.githubRepo) {
+    return (params.ghApiName || params.githubRepo.split("/")[1] || params.githubRepo).slice(0, 60);
+  }
+
+  if (
+    params.siteName &&
+    params.siteName.toLowerCase() !== "github" &&
+    params.siteName.length <= 48
+  ) {
+    return params.siteName.trim();
+  }
+
+  // Strip GitHub prefix if page title is a repo title
+  const strippedTitle = params.rawTitle.replace(/^GitHub\s*[-–—:]\s*[^:]+:\s*/i, "").trim();
+  const segments = strippedTitle
+    .split(/\s*[|·–—]\s*|\s+-\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  // Choose the shortest brand-like segment if the first segment is a long marketing sentence
+  if (
+    segments.length >= 2 &&
+    segments[0].length > 32 &&
+    segments[segments.length - 1].length <= 30
+  ) {
+    return segments[segments.length - 1];
+  }
+  if (segments[0] && segments[0].length <= 42) {
+    return segments[0];
+  }
+
+  // Fallback to capitalized domain label (e.g. cursor.com -> Cursor)
+  const host = parsed.hostname.replace(/^www\./, "").split(".")[0] ?? "AI Tool";
+  return host.charAt(0).toUpperCase() + host.slice(1);
 }
 
 function inferHeuristics(
@@ -189,61 +295,19 @@ Categories: models-chat, coding-agents, mcp-ecosystem, agent-frameworks, local-i
 Return JSON object with keys:
 {"name":"short product name","tagline":"concise Chinese tagline <= 40 chars","taglineEn":"concise English tagline <= 80 chars","description":"Chinese summary <= 120 chars","descriptionEn":"English summary <= 180 chars","suggestedCategorySlug":"one of the category slugs above","tags":["up to 5 lowercase tags"]}`;
 
-  const anthropicKey = getRuntimeEnv("ANTHROPIC_API_KEY");
-  if (anthropicKey) {
-    try {
-      const client = new Anthropic({ apiKey: anthropicKey });
-      const res = await client.messages.create({
-        model: getRuntimeEnv("ANTHROPIC_FAST_MODEL") || "claude-haiku-5-5",
-        max_tokens: 450,
-        messages: [{ role: "user", content: prompt }],
-      });
-      const block = res.content.find((b) => b.type === "text");
-      if (block && block.type === "text") {
-        const jsonMatch = block.text.match(/\{[\s\S]*\}/);
-        if (jsonMatch) return JSON.parse(jsonMatch[0]) as AiEnrichPatch;
-      }
-    } catch {
-      // graceful fallback
-    }
-  }
-
-  const openaiKey = getRuntimeEnv("OPENAI_API_KEY");
-  const openaiBase = getRuntimeEnv("OPENAI_BASE_URL") || "https://api.openai.com/v1";
-  if (openaiKey) {
-    try {
-      const res = await fetch(`${openaiBase.replace(/\/+$/, "")}/chat/completions`, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          authorization: `Bearer ${openaiKey}`,
-        },
-        body: JSON.stringify({
-          model: getRuntimeEnv("OPENAI_MODEL") || "gpt-4o-mini",
-          temperature: 0.2,
-          messages: [{ role: "user", content: prompt }],
-        }),
-      });
-      if (res.ok) {
-        const json = (await res.json()) as {
-          choices?: Array<{ message?: { content?: string } }>;
-        };
-        const content = json.choices?.[0]?.message?.content ?? "";
-        const jsonMatch = content.match(/\{[\s\S]*\}/);
-        if (jsonMatch) return JSON.parse(jsonMatch[0]) as AiEnrichPatch;
-      }
-    } catch {
-      // graceful fallback
-    }
-  }
-
-  return null;
+  const result = await completeStructuredJson<AiEnrichPatch>({
+    prompt,
+    maxTokens: 450,
+    temperature: 0.2,
+    tier: "fast",
+  });
+  return result?.data ?? null;
 }
 
 /**
  * Effect Pipeline #1b: Smart URL enricher combining SSRF-safe HTML extraction,
- * parallel `/llms.txt` detection, GitHub repo metadata lookup, and optional
- * Claude / OpenAI-compatible structured bilingual summarization.
+ * parallel `/llms.txt` detection (skipped for generic code hosting roots),
+ * GitHub repo metadata lookup, and optional Claude / OpenAI summarization.
  */
 export function enrichUrlEffect(
   rawUrl: string,
@@ -259,23 +323,34 @@ export function enrichUrlEffect(
     });
 
     const normalizedUrl = normalizePublicUrl(page.finalUrl);
-    const origin = new URL(normalizedUrl).origin;
-    const rawTitle = extractTitle(page.bodyText) || new URL(normalizedUrl).hostname;
-    const rawDesc = extractDescription(page.bodyText);
+    const parsedUrl = new URL(normalizedUrl);
+    const origin = parsedUrl.origin;
+    const isCodeHost =
+      parsedUrl.hostname === "github.com" ||
+      parsedUrl.hostname === "www.github.com" ||
+      parsedUrl.hostname === "gitlab.com";
+
+    const siteName = extractSiteName(page.bodyText);
+    const rawTitle = extractTitle(page.bodyText) || parsedUrl.hostname;
+    const rawDesc = extractDescription(page.bodyText)
+      .replace(/^Contribute to [^ ]+ development by creating an account on GitHub\.?$/i, "")
+      .trim();
     const iconUrl = extractIcon(page.bodyText, normalizedUrl);
     const githubRepo = parseGitHubRepo(normalizedUrl, page.bodyText);
 
-    // Parallel probes: /llms.txt check + GitHub API stats (best-effort, failures become null)
+    // Parallel probes: /llms.txt (only on product own-domains, not github.com root) + GitHub API stats
     const [llmsCheck, ghInfo] = yield* Effect.all(
       [
-        safeFetchEffect(`${origin}/llms.txt`, {
-          method: "HEAD",
-          timeoutMs: 3500,
-          retries: 0,
-        }).pipe(
-          Effect.map((r) => (r.ok && r.status < 400 ? `${origin}/llms.txt` : null)),
-          Effect.catchAll(() => Effect.succeed(null)),
-        ),
+        isCodeHost
+          ? Effect.succeed(null)
+          : safeFetchEffect(`${origin}/llms.txt`, {
+              method: "HEAD",
+              timeoutMs: 3500,
+              retries: 0,
+            }).pipe(
+              Effect.map((r) => (r.ok && r.status < 400 ? `${origin}/llms.txt` : null)),
+              Effect.catchAll(() => Effect.succeed(null)),
+            ),
         githubRepo
           ? safeFetchEffect(`https://api.github.com/repos/${githubRepo}`, {
               timeoutMs: 4500,
@@ -309,10 +384,17 @@ export function enrichUrlEffect(
       { concurrency: 2 },
     );
 
-    const cleanName = (ghInfo?.name || rawTitle.split(/[|\-–—·:]/)[0] || rawTitle)
-      .trim()
-      .slice(0, 60);
-    const combinedDesc = rawDesc || ghInfo?.description || `${cleanName} — AI tool & resource.`;
+    const cleanName = cleanProductName({
+      url: normalizedUrl,
+      siteName,
+      rawTitle,
+      githubRepo,
+      ghApiName: ghInfo?.name,
+    });
+
+    const cleanTitleSummary = rawTitle.replace(/^GitHub\s*[-–—:]\s*[^:]+:\s*/i, "").trim();
+    const combinedDesc =
+      rawDesc || ghInfo?.description || cleanTitleSummary || `${cleanName} — AI tool & resource.`;
     const heuristics = inferHeuristics(
       `${cleanName} ${rawTitle} ${combinedDesc} ${(ghInfo?.topics ?? []).join(" ")}`,
       githubRepo,

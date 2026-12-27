@@ -35,8 +35,22 @@
         "noAutofocus": "off",
         "noSvgWithoutTitle": "off"
       },
+      "complexity": {
+        "noUselessTernary": "error"
+      },
+      "nursery": {
+        "noNestedTemplateLiterals": "error"
+      },
       "security": {
         "noDangerouslySetInnerHtml": "off"
+      },
+      "style": {
+        "noNegationElse": "error",
+        "noNestedTernary": "error",
+        "noUselessElse": "error",
+        "useCollapsedElseIf": "error",
+        "useCollapsedIf": "error",
+        "useDefaultSwitchClause": "error"
       },
       "suspicious": {
         "noDocumentCookie": "off"

@@ -6,6 +6,7 @@
 /.tanstack
 /.vite
 /.cloudflare
+/.wrangler
 
 # Local SQLite database & backups
 /data/*.db
@@ -16,6 +17,7 @@
 # Env files
 .env
 .env.local
+.env.prod
 .env.*.local
 .dev.vars
 

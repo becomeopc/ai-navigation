@@ -4,6 +4,20 @@ import { parseClampedInt, submitToolSchema } from "~/lib/validation";
 import { requireAdminResponse } from "~/server/auth";
 import { createTool, getOverviewStats, searchTools } from "~/server/catalog";
 
+const VALID_STATUS_FILTERS = new Set<ToolStatus | "all">([
+  "all",
+  "approved",
+  "pending",
+  "rejected",
+]);
+
+function parseStatusFilter(raw: string | null): ToolStatus | "all" {
+  if (raw && VALID_STATUS_FILTERS.has(raw as ToolStatus | "all")) {
+    return raw as ToolStatus | "all";
+  }
+  return "all";
+}
+
 export const Route = createFileRoute("/api/admin/tools")({
   server: {
     handlers: {
@@ -12,10 +26,10 @@ export const Route = createFileRoute("/api/admin/tools")({
         if (denied) return denied;
 
         const url = new URL(request.url);
-        const status = (url.searchParams.get("status") ?? "all") as ToolStatus | "all";
+        const status = parseStatusFilter(url.searchParams.get("status"));
         const q = url.searchParams.get("q") ?? undefined;
         const page = parseClampedInt(url.searchParams.get("page"), 1, 1, 200);
-        const pageSize = parseClampedInt(url.searchParams.get("pageSize"), 60, 1, 100);
+        const pageSize = parseClampedInt(url.searchParams.get("pageSize"), 30, 1, 60);
 
         const [result, stats] = await Promise.all([
           searchTools({ status, q, page, pageSize, sort: "newest" }),

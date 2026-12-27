@@ -29,6 +29,8 @@ export const DATA_SOURCE_KINDS = [
   "github-sync",
   "mcp-registry",
   "openrouter-models",
+  "huggingface-trending",
+  "hn-show-ai",
   "health-check",
 ] as const;
 export type DataSourceKind = (typeof DATA_SOURCE_KINDS)[number];
@@ -124,6 +126,7 @@ export interface DataSourceDTO {
   kind: DataSourceKind;
   endpoint: string;
   enabled: boolean;
+  autoApprove: boolean;
   lastSyncedAt: string | null;
   lastStatus: string | null;
   lastError: string | null;
@@ -183,7 +186,7 @@ export interface RecommendationResult {
   query: string;
   summary: string;
   workflowSummary: string;
-  engine: "anthropic" | "openai-compatible" | "hybrid-local";
+  engine: "anthropic" | "openai-compatible" | "cloudflare-ai" | "hybrid-local";
   model?: string;
   tookMs: number;
   stack: RecommendedToolItem[];

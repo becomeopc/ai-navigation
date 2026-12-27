@@ -119,9 +119,9 @@ export function DesktopCategoryRail({
       initial={false}
       animate={{ width: collapsed ? 58 : 236 }}
       transition={RAIL_SPRING}
-      className="hidden lg:flex shrink-0 flex-col border-r border-border-subtle bg-shell/70 sticky top-14 h-[calc(100vh-3.5rem)] overflow-hidden select-none"
+      className="hidden lg:flex shrink-0 flex-col border-r border-border-subtle bg-shell/60 sticky top-14 h-[calc(100vh-3.5rem)] overflow-hidden select-none"
     >
-      <div className="flex-1 overflow-y-auto overflow-x-hidden py-3 px-2 space-y-5">
+      <div className="rail-scroll flex-1 overflow-y-auto overflow-x-hidden py-3.5 px-2 space-y-5">
         {/* Categories */}
         <div className="space-y-0.5">
           {!collapsed && (
@@ -397,7 +397,7 @@ export function MobileFilterDrawer({
               }}
               className={cn(
                 "flex w-full items-center justify-between rounded-lg px-3 py-2 text-[13px] font-medium cursor-pointer",
-                !filters.category ? "bg-muted text-foreground" : "text-foreground-secondary",
+                filters.category ? "text-foreground-secondary" : "bg-muted text-foreground",
               )}
             >
               <span>{t.explore.allCategories}</span>

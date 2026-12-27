@@ -1,9 +1,8 @@
-import Anthropic from "@anthropic-ai/sdk";
 import { Effect } from "effect";
 import type { DbContext } from "~/db";
 import type { Locale, RecommendationResult, RecommendedToolItem, ToolDTO } from "~/lib/types";
+import { completeStructuredJson, type LlmEngine } from "../ai-provider";
 import { getAllApprovedTools, searchTools } from "../catalog";
-import { getRuntimeEnv } from "../runtime-env";
 import { DatabaseError } from "./errors";
 
 export interface RecommendInput {
@@ -171,7 +170,7 @@ async function tryLlmRecommend(
   candidates: ToolDTO[],
 ): Promise<{
   output: LlmStackOutput;
-  engine: "anthropic" | "openai-compatible";
+  engine: LlmEngine;
   model: string;
 } | null> {
   const catalogContext = candidates
@@ -198,67 +197,16 @@ ${catalogContext}
 Return STRICT JSON only (no markdown fences):
 {"summary":"1-2 sentence overview","workflowSummary":"how the selected tools connect step by step","picks":[{"slug":"exact_slug_from_list","role":"short role title","reason":"1 sentence concrete rationale"}]}`;
 
-  const anthropicKey = getRuntimeEnv("ANTHROPIC_API_KEY");
-  if (anthropicKey) {
-    const model = getRuntimeEnv("ANTHROPIC_MODEL") || "claude-sonnet-5-6";
-    try {
-      const client = new Anthropic({ apiKey: anthropicKey });
-      const res = await client.messages.create({
-        model,
-        max_tokens: 900,
-        messages: [{ role: "user", content: prompt }],
-      });
-      const textBlock = res.content.find((b) => b.type === "text");
-      if (textBlock && textBlock.type === "text") {
-        const jsonMatch = textBlock.text.match(/\{[\s\S]*\}/);
-        if (jsonMatch) {
-          const parsed = JSON.parse(jsonMatch[0]) as LlmStackOutput;
-          if (Array.isArray(parsed.picks) && parsed.picks.length > 0) {
-            return { output: parsed, engine: "anthropic", model };
-          }
-        }
-      }
-    } catch {
-      // fallback gracefully
-    }
+  const result = await completeStructuredJson<LlmStackOutput>({
+    prompt,
+    maxTokens: 900,
+    temperature: 0.25,
+    tier: "primary",
+  });
+  if (!result || !Array.isArray(result.data.picks) || result.data.picks.length === 0) {
+    return null;
   }
-
-  const openaiKey = getRuntimeEnv("OPENAI_API_KEY");
-  const openaiBase = getRuntimeEnv("OPENAI_BASE_URL") || "https://api.openai.com/v1";
-  if (openaiKey) {
-    const model = getRuntimeEnv("OPENAI_MODEL") || "gpt-4o-mini";
-    try {
-      const res = await fetch(`${openaiBase.replace(/\/+$/, "")}/chat/completions`, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          authorization: `Bearer ${openaiKey}`,
-        },
-        body: JSON.stringify({
-          model,
-          temperature: 0.25,
-          messages: [{ role: "user", content: prompt }],
-        }),
-      });
-      if (res.ok) {
-        const json = (await res.json()) as {
-          choices?: Array<{ message?: { content?: string } }>;
-        };
-        const content = json.choices?.[0]?.message?.content ?? "";
-        const jsonMatch = content.match(/\{[\s\S]*\}/);
-        if (jsonMatch) {
-          const parsed = JSON.parse(jsonMatch[0]) as LlmStackOutput;
-          if (Array.isArray(parsed.picks) && parsed.picks.length > 0) {
-            return { output: parsed, engine: "openai-compatible", model };
-          }
-        }
-      }
-    } catch {
-      // fallback gracefully
-    }
-  }
-
-  return null;
+  return { output: result.data, engine: result.engine, model: result.model };
 }
 
 function buildDeterministicStack(
@@ -355,8 +303,8 @@ function buildDeterministicStack(
   return {
     query: input.query,
     summary: isEn
-      ? `Matched ${picked.length} grounded tools from the live catalog using SQLite FTS5 + F32_BLOB cosine hybrid search.`
-      : `基于实时目录的 SQLite FTS5 + F32_BLOB 向量混合检索，为你匹配了 ${picked.length} 款可直接落地的真实 AI 工具组合。`,
+      ? `Matched ${picked.length} grounded tools from the live catalog using SQLite FTS5 + cosine vector hybrid search.`
+      : `基于实时目录的 SQLite FTS5 + 向量混合检索，为你匹配了 ${picked.length} 款可直接落地的真实 AI 工具组合。`,
     workflowSummary: isEn ? `Suggested workflow chain: ${names}` : `推荐协同链路：${names}`,
     engine: "hybrid-local",
     tookMs: 0,

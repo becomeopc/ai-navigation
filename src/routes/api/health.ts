@@ -1,23 +1,28 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { getDbContext } from "~/db";
+import { getDbContext, resolveDatabaseLabel } from "~/db";
+import { ensureSeeded } from "~/db/seed";
 import { getOverviewStats } from "~/server/catalog";
 
-const startedAt = Date.now();
+let startedAt: number | null = null;
 
 export const Route = createFileRoute("/api/health")({
   server: {
     handlers: {
       GET: async () => {
         try {
+          if (startedAt === null) {
+            startedAt = Date.now();
+          }
           const ctx = await getDbContext();
+          await ensureSeeded(ctx);
           const stats = await getOverviewStats(ctx);
           return Response.json(
             {
               ok: true,
               status: "healthy",
               version: "2.0.0",
-              uptimeSeconds: Math.floor((Date.now() - startedAt) / 1000),
-              database: ctx.url.startsWith("libsql://") ? "turso-remote" : "libsql-local",
+              uptimeSeconds: Math.max(0, Math.floor((Date.now() - startedAt) / 1000)),
+              database: resolveDatabaseLabel(ctx),
               stats,
             },
             { headers: { "cache-control": "no-store" } },

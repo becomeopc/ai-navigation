@@ -9,7 +9,7 @@ async function main() {
   console.log(
     result.skipped
       ? `Database already populated (${result.tools} tools). Pass --force to re-seed.`
-      : `Seeded ${result.categories} categories, ${result.tools} tools (with FTS5 + F32_BLOB vectors), and ${result.sources} data sources in ${ctx.url}`,
+      : `Seeded ${result.categories} categories, ${result.tools} tools (with FTS5 + vectors), and ${result.sources} data sources in ${ctx.url}`,
   );
   closeDatabase();
 }

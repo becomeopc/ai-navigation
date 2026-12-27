@@ -1,7 +1,12 @@
 import serverEntry from "@tanstack/react-start/server-entry";
 import { Effect } from "effect";
 import { runAllEnabledSyncsEffect } from "./server/effect/sync";
-import { type RuntimeEnvMap, runWithRuntimeEnv } from "./server/runtime-env";
+import {
+  type D1DatabaseBinding,
+  type RuntimeEnvMap,
+  runWithRuntimeEnv,
+  type WorkersAiBinding,
+} from "./server/runtime-env";
 
 interface AssetsBinding {
   fetch(request: Request): Promise<Response>;
@@ -13,6 +18,8 @@ interface WorkerExecutionContext {
 
 export interface WorkerEnv {
   ASSETS?: AssetsBinding;
+  DB?: D1DatabaseBinding;
+  AI?: WorkersAiBinding;
   [key: string]: unknown;
 }
 
@@ -51,8 +58,8 @@ function toStringEnv(env?: WorkerEnv): RuntimeEnvMap {
 }
 
 /**
- * Cloudflare Workers entry point supporting both HTTP SSR/API/MCP requests
- * and scheduled Cron Trigger data-source sync runs via Effect-TS.
+ * Cloudflare Workers entry point supporting HTTP SSR/API/MCP requests,
+ * native D1 (`env.DB`), Workers AI (`env.AI`), and scheduled Cron Trigger sync runs.
  */
 export default {
   async fetch(
@@ -60,19 +67,24 @@ export default {
     env: WorkerEnv = {},
     _ctx?: WorkerExecutionContext,
   ): Promise<Response> {
-    const pathname = new URL(request.url).pathname;
-    return runWithRuntimeEnv(toStringEnv(env), async () => {
-      const response = await serverEntry.fetch(request, env as never);
-      if (
-        response.status === 404 &&
-        env?.ASSETS &&
-        (request.method === "GET" || request.method === "HEAD")
-      ) {
-        const asset = await env.ASSETS.fetch(request);
-        if (asset.status !== 404) return harden(asset, pathname);
-      }
-      return harden(response, pathname);
-    });
+    const parsedUrl = new URL(request.url);
+    const pathname = parsedUrl.pathname;
+    return runWithRuntimeEnv(
+      toStringEnv(env),
+      async () => {
+        const response = await serverEntry.fetch(request, env as never);
+        if (
+          response.status === 404 &&
+          env?.ASSETS &&
+          (request.method === "GET" || request.method === "HEAD")
+        ) {
+          const asset = await env.ASSETS.fetch(request);
+          if (asset.status !== 404) return harden(asset, pathname);
+        }
+        return harden(response, pathname);
+      },
+      { ai: env.AI, db: env.DB, requestOrigin: parsedUrl.origin },
+    );
   },
 
   async scheduled(
@@ -80,10 +92,14 @@ export default {
     env: WorkerEnv,
     ctx: WorkerExecutionContext,
   ): Promise<void> {
-    const task = runWithRuntimeEnv(toStringEnv(env), async () => {
-      const runs = await Effect.runPromise(runAllEnabledSyncsEffect());
-      console.log("[cron] Completed scheduled sync runs:", runs.length);
-    });
+    const task = runWithRuntimeEnv(
+      toStringEnv(env),
+      async () => {
+        const runs = await Effect.runPromise(runAllEnabledSyncsEffect());
+        console.log("[cron] Completed scheduled sync runs:", runs.length);
+      },
+      { ai: env.AI, db: env.DB },
+    );
     ctx.waitUntil(task);
   },
 };

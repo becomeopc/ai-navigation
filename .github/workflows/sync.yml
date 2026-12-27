@@ -1,0 +1,36 @@
+name: Scheduled AI Data Sync
+
+on:
+  schedule:
+    # Run every 6 hours automatically
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      sourceSlug:
+        description: "Optional single source slug (leave blank to sync all enabled sources)"
+        required: false
+        default: ""
+
+jobs:
+  trigger-sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger remote AI Nav sync endpoint
+        env:
+          AI_NAV_ORIGIN: ${{ secrets.AI_NAV_ORIGIN }}
+          ADMIN_API_TOKEN: ${{ secrets.ADMIN_API_TOKEN }}
+          SOURCE_SLUG: ${{ github.event.inputs.sourceSlug }}
+        run: |
+          if [ -z "$AI_NAV_ORIGIN" ] || [ -z "$ADMIN_API_TOKEN" ]; then
+            echo "Set repository secrets AI_NAV_ORIGIN and ADMIN_API_TOKEN to enable scheduled remote sync."
+            exit 0
+          fi
+          BODY="{}"
+          if [ -n "$SOURCE_SLUG" ]; then
+            BODY="{\"sourceSlug\":\"$SOURCE_SLUG\"}"
+          fi
+          curl -fsSL -X POST "${AI_NAV_ORIGIN%/}/api/admin/sync" \
+            -H "Authorization: Bearer ${ADMIN_API_TOKEN}" \
+            -H "Content-Type: application/json" \
+            -d "$BODY" | tee /tmp/sync-result.json
+          echo ""

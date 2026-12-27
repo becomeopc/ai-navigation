@@ -70,38 +70,44 @@ export function parseCookie(cookieHeader: string | null, name: string): string |
     if (eq < 0) continue;
     const key = part.slice(0, eq).trim();
     if (key === name) {
-      return decodeURIComponent(part.slice(eq + 1).trim());
+      const rawValue = part.slice(eq + 1).trim();
+      try {
+        return decodeURIComponent(rawValue);
+      } catch {
+        return null;
+      }
     }
   }
   return null;
 }
 
+function isSecureRequest(request: Request): boolean {
+  if (new URL(request.url).protocol === "https:") return true;
+  const forwardedProto = request.headers.get("x-forwarded-proto");
+  if (!forwardedProto) return false;
+  return forwardedProto.split(",")[0]?.trim().toLowerCase() === "https";
+}
+
 export function buildSessionCookieHeader(token: string, request: Request): string {
-  const isHttps = new URL(request.url).protocol === "https:";
-  return [
+  const parts = [
     `${ADMIN_SESSION_COOKIE}=${encodeURIComponent(token)}`,
     "Path=/",
     "HttpOnly",
     "SameSite=Lax",
     `Max-Age=${SESSION_TTL_SECONDS}`,
-    isHttps ? "Secure" : "",
-  ]
-    .filter(Boolean)
-    .join("; ");
+  ];
+  if (isSecureRequest(request)) {
+    parts.push("Secure");
+  }
+  return parts.join("; ");
 }
 
 export function buildClearSessionCookieHeader(request: Request): string {
-  const isHttps = new URL(request.url).protocol === "https:";
-  return [
-    `${ADMIN_SESSION_COOKIE}=`,
-    "Path=/",
-    "HttpOnly",
-    "SameSite=Lax",
-    "Max-Age=0",
-    isHttps ? "Secure" : "",
-  ]
-    .filter(Boolean)
-    .join("; ");
+  const parts = [`${ADMIN_SESSION_COOKIE}=`, "Path=/", "HttpOnly", "SameSite=Lax", "Max-Age=0"];
+  if (isSecureRequest(request)) {
+    parts.push("Secure");
+  }
+  return parts.join("; ");
 }
 
 /**

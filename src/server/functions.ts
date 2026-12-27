@@ -1,5 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
-import type { SearchFilters } from "~/lib/types";
+import { getCookie, getRequestHeader } from "@tanstack/react-start/server";
+import { LOCALE_COOKIE } from "~/lib/theme";
+import type { Locale, SearchFilters } from "~/lib/types";
 import {
   getCategoriesWithCounts,
   getFooterLinks,
@@ -12,6 +14,20 @@ import {
 } from "./catalog";
 import { getPublicOrigin } from "./runtime-env";
 
+function resolveSsrLocale(): Locale {
+  try {
+    const cookieVal = getCookie(LOCALE_COOKIE);
+    if (cookieVal === "en" || cookieVal === "zh") return cookieVal;
+    const acceptLang = getRequestHeader("accept-language") ?? "";
+    if (acceptLang && !acceptLang.toLowerCase().startsWith("zh")) {
+      return "en";
+    }
+  } catch {
+    // Fallback when invoked outside HTTP request context
+  }
+  return "zh";
+}
+
 export const getShellDataFn = createServerFn({ method: "GET" }).handler(async () => {
   const [settings, footerLinks, stats] = await Promise.all([
     getSiteSettings(),
@@ -23,6 +39,7 @@ export const getShellDataFn = createServerFn({ method: "GET" }).handler(async ()
     footerLinks,
     stats,
     origin: getPublicOrigin(),
+    locale: resolveSsrLocale(),
   };
 });
 

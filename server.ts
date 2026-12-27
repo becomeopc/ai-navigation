@@ -1,10 +1,13 @@
 import { existsSync, statSync } from "node:fs";
 import { extname, join, normalize } from "node:path";
+import { Effect } from "effect";
 import { closeDatabase, getDbContext } from "./src/db/index.ts";
 import { ensureSeeded } from "./src/db/seed.ts";
+import { runAllEnabledSyncsEffect } from "./src/server/effect/sync.ts";
 
 const PORT = Number(process.env.PORT ?? 3000);
 const HOST = process.env.HOST ?? "0.0.0.0";
+const AUTO_SYNC_INTERVAL_MINUTES = Number(process.env.AUTO_SYNC_INTERVAL_MINUTES ?? 360);
 const CLIENT_DIR = join(process.cwd(), "dist", "client");
 const SERVER_ENTRY = join(process.cwd(), "dist", "server", "server.js");
 
@@ -106,8 +109,37 @@ async function main() {
 
   console.log(`AI Nav listening on http://${server.hostname}:${server.port} (DB: ${ctx.url})`);
 
+  // Built-in non-overlapping background auto-sync scheduler for Bun / Docker deployments
+  let syncTimer: ReturnType<typeof setInterval> | null = null;
+  let syncInFlight = false;
+  if (Number.isFinite(AUTO_SYNC_INTERVAL_MINUTES) && AUTO_SYNC_INTERVAL_MINUTES > 0) {
+    const intervalMs = Math.max(5, AUTO_SYNC_INTERVAL_MINUTES) * 60 * 1000;
+    console.log(
+      `[auto-sync] Enabled every ${Math.max(5, AUTO_SYNC_INTERVAL_MINUTES)} minutes (set AUTO_SYNC_INTERVAL_MINUTES=0 to disable)`,
+    );
+    syncTimer = setInterval(() => {
+      if (syncInFlight) return;
+      syncInFlight = true;
+      void Effect.runPromise(runAllEnabledSyncsEffect(ctx))
+        .then((runs) => {
+          const added = runs.reduce((acc, r) => acc + r.addedCount, 0);
+          const updated = runs.reduce((acc, r) => acc + r.updatedCount, 0);
+          console.log(
+            `[auto-sync] Completed ${runs.length} sources: +${added} added, ~${updated} updated`,
+          );
+        })
+        .catch((err) => {
+          console.error("[auto-sync] Failed:", err instanceof Error ? err.message : err);
+        })
+        .finally(() => {
+          syncInFlight = false;
+        });
+    }, intervalMs);
+  }
+
   const shutdown = (signal: string) => {
     console.log(`Received ${signal}, shutting down gracefully...`);
+    if (syncTimer) clearInterval(syncTimer);
     server.stop(true);
     closeDatabase();
     process.exit(0);

@@ -1,10 +1,11 @@
-import type { InValue } from "@libsql/client";
-import { type DbContext, getDbContext } from "~/db";
+import { type DbContext, getDbContext, type SqlParam, sqlVectorExpr, toSqlBool } from "~/db";
 import { ensureSeeded } from "~/db/seed";
 import {
   buildToolEmbeddingText,
   computeLocalVector,
   computeOptionalSemanticVector,
+  cosineDistance,
+  parseStoredVector,
   serializeVectorLiteral,
 } from "~/db/vectors";
 import type {
@@ -120,9 +121,9 @@ function buildFtsQuery(raw: string): string | null {
     .join(" OR ");
 }
 
-function buildWhereClause(filters: SearchFilters): { sql: string; args: InValue[] } {
+function buildWhereClause(filters: SearchFilters): { sql: string; args: SqlParam[] } {
   const conditions: string[] = [];
-  const args: InValue[] = [];
+  const args: SqlParam[] = [];
 
   if (filters.status !== "all") {
     conditions.push("t.status = ?");
@@ -160,6 +161,21 @@ function buildWhereClause(filters: SearchFilters): { sql: string; args: InValue[
     sql: conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "",
     args,
   };
+}
+
+function whereWith(baseWhere: string, extraCondition: string): string {
+  if (baseWhere) return `${baseWhere} AND ${extraCondition}`;
+  return `WHERE ${extraCondition}`;
+}
+
+function resolveMatchMode(hasFts: boolean, hasVec: boolean): "hybrid" | "fts" | "vector" {
+  if (hasFts && hasVec) return "hybrid";
+  if (hasFts) return "fts";
+  return "vector";
+}
+
+function pickPatch<T>(value: T | undefined, fallback: T): T {
+  return value === undefined ? fallback : value;
 }
 
 function orderByClause(sort: SearchFilters["sort"]): string {
@@ -243,7 +259,7 @@ export async function searchTools(
               FROM tools_fts
               JOIN tools t ON t.id = tools_fts.rowid
               JOIN categories c ON c.id = t.category_id
-              ${where.sql ? `${where.sql} AND` : "WHERE"} tools_fts MATCH ?
+              ${whereWith(where.sql, "tools_fts MATCH ?")}
               ORDER BY bm25_score ASC
               LIMIT 60`,
         args: [...where.args, ftsQuery],
@@ -256,66 +272,109 @@ export async function searchTools(
     }
   }
 
-  // 2. Bilingual CJK substring boost (SQLite default unicode61 tokenizer splits whole CJK words)
-  const likePattern = `%${query.toLowerCase()}%`;
-  const likeRes = await client.execute({
-    sql: `SELECT t.id
-          FROM tools t
-          JOIN categories c ON c.id = t.category_id
-          ${where.sql ? `${where.sql} AND` : "WHERE"} (
-            LOWER(t.name) LIKE ? OR
-            LOWER(t.tagline) LIKE ? OR
-            LOWER(t.tagline_en) LIKE ? OR
-            LOWER(t.description) LIKE ? OR
-            LOWER(t.tags_json) LIKE ? OR
-            LOWER(c.name) LIKE ? OR
-            LOWER(c.name_en) LIKE ?
-          )
-          ORDER BY t.featured DESC, t.visits DESC
-          LIMIT 60`,
-    args: [
-      ...where.args,
-      likePattern,
-      likePattern,
-      likePattern,
-      likePattern,
-      likePattern,
-      likePattern,
-      likePattern,
-    ],
-  });
-  likeRes.rows.forEach((row, idx) => {
-    const id = Number(row.id);
-    const existing = ftsRanks.get(id);
-    const rank = idx + 1;
-    ftsRanks.set(id, existing ? Math.min(existing, rank) : rank);
-  });
+  // 2. Bilingual CJK substring boost using INSTR (avoids Cloudflare D1's 50-byte LIKE limit & wildcards)
+  const needle = query.toLowerCase().slice(0, 120);
+  const substrCondition = `(
+            INSTR(LOWER(t.name), ?) > 0 OR
+            INSTR(LOWER(t.tagline), ?) > 0 OR
+            INSTR(LOWER(t.tagline_en), ?) > 0 OR
+            INSTR(LOWER(t.description), ?) > 0 OR
+            INSTR(LOWER(t.tags_json), ?) > 0 OR
+            INSTR(LOWER(c.name), ?) > 0 OR
+            INSTR(LOWER(c.name_en), ?) > 0
+          )`;
+  try {
+    const substrRes = await client.execute({
+      sql: `SELECT t.id
+            FROM tools t
+            JOIN categories c ON c.id = t.category_id
+            ${whereWith(where.sql, substrCondition)}
+            ORDER BY t.featured DESC, t.visits DESC
+            LIMIT 60`,
+      args: [...where.args, needle, needle, needle, needle, needle, needle, needle],
+    });
+    substrRes.rows.forEach((row, idx) => {
+      const id = Number(row.id);
+      const existing = ftsRanks.get(id);
+      const rank = idx + 1;
+      ftsRanks.set(id, existing ? Math.min(existing, rank) : rank);
+    });
+  } catch {
+    // Non-fatal fallback to FTS5 + vector retrieval
+  }
 
-  // 3. Native libSQL F32_BLOB cosine distance ranking (skip when query carries zero lexical/concept signal)
-  const localVec = computeLocalVector(query);
-  if (localVec.length === 64) {
-    const localVecLiteral = serializeVectorLiteral(localVec);
+  // 3. Vector cosine distance ranking:
+  //    - On libSQL: native SQL `vector_distance_cos(col, vector32(?))`
+  //    - On Cloudflare D1: portable V8 cosine scoring over compact stored vectors
+  const rankColumnByVector = async (
+    column: "vec_semantic" | "vec_local",
+    queryVec: number[],
+    maxDistance: number,
+  ): Promise<void> => {
+    const nonNullWhere = whereWith(where.sql, `t.${column} IS NOT NULL`);
+    if (ctx.supportsNativeVector) {
+      const literal = serializeVectorLiteral(queryVec);
+      try {
+        const res = await client.execute({
+          sql: `SELECT t.id, vector_distance_cos(t.${column}, vector32(?)) AS dist
+                FROM tools t
+                JOIN categories c ON c.id = t.category_id
+                ${nonNullWhere}
+                ORDER BY dist ASC
+                LIMIT 40`,
+          args: [literal, ...where.args],
+        });
+        res.rows.forEach((row, idx) => {
+          const dist = Number(row.dist ?? 1);
+          if (dist <= maxDistance) {
+            const id = Number(row.id);
+            vecRanks.set(id, idx + 1);
+            vecDistances.set(id, dist);
+          }
+        });
+      } catch {
+        // fall through cleanly
+      }
+      return;
+    }
+
+    // Cloudflare D1 portable path: fetch only (id, vector) pairs and score in V8 (<1ms)
     try {
-      const vecRes = await client.execute({
-        sql: `SELECT t.id, vector_distance_cos(t.vec_local, vector32(?)) AS dist
+      const res = await client.execute({
+        sql: `SELECT t.id, t.${column} AS vec
               FROM tools t
               JOIN categories c ON c.id = t.category_id
-              ${where.sql ? `${where.sql} AND` : "WHERE"} t.vec_local IS NOT NULL
-              ORDER BY dist ASC
-              LIMIT 40`,
-        args: [localVecLiteral, ...where.args],
+              ${nonNullWhere}`,
+        args: where.args,
       });
-      vecRes.rows.forEach((row, idx) => {
-        const dist = Number(row.dist ?? 1);
-        // Only admit meaningful semantic proximity to prevent irrelevant tail noise
-        if (dist <= 0.72) {
-          const id = Number(row.id);
-          vecRanks.set(id, idx + 1);
-          vecDistances.set(id, dist);
+      const scoredVecs: Array<{ id: number; dist: number }> = [];
+      for (const row of res.rows) {
+        const parsed = parseStoredVector(row.vec);
+        if (!parsed || parsed.length !== queryVec.length) continue;
+        const dist = cosineDistance(queryVec, parsed);
+        if (dist <= maxDistance) {
+          scoredVecs.push({ id: Number(row.id), dist });
         }
+      }
+      scoredVecs.sort((a, b) => a.dist - b.dist);
+      scoredVecs.slice(0, 40).forEach((entry, idx) => {
+        vecRanks.set(entry.id, idx + 1);
+        vecDistances.set(entry.id, entry.dist);
       });
     } catch {
-      // Graceful fallback if connected to an engine without vector_distance_cos
+      // fall through cleanly
+    }
+  };
+
+  const semanticVec = await computeOptionalSemanticVector(query);
+  if (semanticVec && semanticVec.length === 1536) {
+    await rankColumnByVector("vec_semantic", semanticVec, 0.65);
+  }
+
+  if (vecRanks.size === 0) {
+    const localVec = computeLocalVector(query);
+    if (localVec.length === 64) {
+      await rankColumnByVector("vec_local", localVec, 0.72);
     }
   }
 
@@ -332,8 +391,7 @@ export async function searchTools(
     const proximityBonus = vecDistances.has(id) ? (1 - (vecDistances.get(id) ?? 1)) * 0.008 : 0;
     const score = ftsScore + vecScore + proximityBonus;
 
-    const mode: "hybrid" | "fts" | "vector" =
-      ftsRank && vecRank ? "hybrid" : ftsRank ? "fts" : "vector";
+    const mode = resolveMatchMode(Boolean(ftsRank), Boolean(vecRank));
     scored.push({ id, score, mode });
   }
 
@@ -380,9 +438,7 @@ export async function searchTools(
     });
   }
 
-  const hasFts = ftsRanks.size > 0;
-  const hasVec = vecRanks.size > 0;
-  const searchMode = hasFts && hasVec ? "hybrid" : hasFts ? "fts" : "vector";
+  const searchMode = resolveMatchMode(ftsRanks.size > 0, vecRanks.size > 0);
 
   return {
     items,
@@ -432,44 +488,90 @@ export async function getRelatedTools(
   overrideCtx?: DbContext,
 ): Promise<ToolDTO[]> {
   const ctx = await resolveCtx(overrideCtx);
-  const queryVec = serializeVectorLiteral(
-    computeLocalVector(
-      buildToolEmbeddingText({
-        name: tool.name,
-        tagline: tool.tagline,
-        taglineEn: tool.taglineEn,
-        description: tool.description,
-        categorySlug: tool.categorySlug,
-        tags: tool.tags,
-        openSource: tool.openSource,
-        mcpSupport: tool.mcpSupport,
-      }),
-    ),
+  const queryVecArray = computeLocalVector(
+    buildToolEmbeddingText({
+      name: tool.name,
+      tagline: tool.tagline,
+      taglineEn: tool.taglineEn,
+      description: tool.description,
+      categorySlug: tool.categorySlug,
+      tags: tool.tags,
+      openSource: tool.openSource,
+      mcpSupport: tool.mcpSupport,
+    }),
   );
 
-  try {
-    const res = await ctx.client.execute({
-      sql: `SELECT ${TOOL_SELECT_COLUMNS}, vector_distance_cos(t.vec_local, vector32(?)) AS dist
-            FROM tools t
-            JOIN categories c ON c.id = t.category_id
-            WHERE t.status = 'approved' AND t.id != ? AND t.vec_local IS NOT NULL
-            ORDER BY (CASE WHEN t.category_id = ? THEN 0 ELSE 0.15 END) + dist ASC
-            LIMIT ?`,
-      args: [queryVec, tool.id, tool.categoryId, limit],
-    });
-    return res.rows.map((r) => mapToolRow(r as Record<string, unknown>));
-  } catch {
-    const res = await ctx.client.execute({
-      sql: `SELECT ${TOOL_SELECT_COLUMNS}
-            FROM tools t
-            JOIN categories c ON c.id = t.category_id
-            WHERE t.status = 'approved' AND t.id != ? AND t.category_id = ?
-            ORDER BY t.visits DESC
-            LIMIT ?`,
-      args: [tool.id, tool.categoryId, limit],
-    });
-    return res.rows.map((r) => mapToolRow(r as Record<string, unknown>));
+  if (ctx.supportsNativeVector && queryVecArray.length > 0) {
+    try {
+      const res = await ctx.client.execute({
+        sql: `SELECT ${TOOL_SELECT_COLUMNS}, vector_distance_cos(t.vec_local, vector32(?)) AS dist
+              FROM tools t
+              JOIN categories c ON c.id = t.category_id
+              WHERE t.status = 'approved' AND t.id != ? AND t.vec_local IS NOT NULL
+              ORDER BY (CASE WHEN t.category_id = ? THEN 0 ELSE 0.15 END) + dist ASC
+              LIMIT ?`,
+        args: [serializeVectorLiteral(queryVecArray), tool.id, tool.categoryId, limit],
+      });
+      return res.rows.map((r) => mapToolRow(r as Record<string, unknown>));
+    } catch {
+      // fall through to portable fallback
+    }
   }
+
+  if (queryVecArray.length > 0) {
+    try {
+      const vecRows = await ctx.client.execute({
+        sql: `SELECT t.id, t.category_id, t.vec_local
+              FROM tools t
+              WHERE t.status = 'approved' AND t.id != ? AND t.vec_local IS NOT NULL`,
+        args: [tool.id],
+      });
+      const ranked = vecRows.rows
+        .map((row) => {
+          const parsed = parseStoredVector(row.vec_local);
+          if (!parsed || parsed.length !== queryVecArray.length) return null;
+          const catPenalty = Number(row.category_id) === tool.categoryId ? 0 : 0.15;
+          return {
+            id: Number(row.id),
+            score: catPenalty + cosineDistance(queryVecArray, parsed),
+          };
+        })
+        .filter((x): x is { id: number; score: number } => x !== null)
+        .sort((a, b) => a.score - b.score)
+        .slice(0, limit);
+
+      if (ranked.length > 0) {
+        const placeholders = ranked.map(() => "?").join(", ");
+        const rowsRes = await ctx.client.execute({
+          sql: `SELECT ${TOOL_SELECT_COLUMNS}
+                FROM tools t
+                JOIN categories c ON c.id = t.category_id
+                WHERE t.id IN (${placeholders})`,
+          args: ranked.map((r) => r.id),
+        });
+        const byId = new Map(
+          rowsRes.rows.map((r) => {
+            const mapped = mapToolRow(r as Record<string, unknown>);
+            return [mapped.id, mapped] as const;
+          }),
+        );
+        return ranked.map((r) => byId.get(r.id)).filter((t): t is ToolDTO => Boolean(t));
+      }
+    } catch {
+      // fall through to category sort fallback
+    }
+  }
+
+  const res = await ctx.client.execute({
+    sql: `SELECT ${TOOL_SELECT_COLUMNS}
+          FROM tools t
+          JOIN categories c ON c.id = t.category_id
+          WHERE t.status = 'approved' AND t.id != ? AND t.category_id = ?
+          ORDER BY t.visits DESC
+          LIMIT ?`,
+    args: [tool.id, tool.categoryId, limit],
+  });
+  return res.rows.map((r) => mapToolRow(r as Record<string, unknown>));
 }
 
 export async function getCategoriesWithCounts(overrideCtx?: DbContext): Promise<CategoryDTO[]> {
@@ -651,6 +753,7 @@ export async function createTool(
   const optionalSemantic = await computeOptionalSemanticVector(embedText);
   const vecSemantic = optionalSemantic ? serializeVectorLiteral(optionalSemantic) : null;
 
+  const vecExpr = sqlVectorExpr(ctx);
   const insertRes = await ctx.client.execute({
     sql: `INSERT INTO tools (
             slug, name, tagline, tagline_en, description, description_en, url, icon_url,
@@ -665,7 +768,7 @@ export async function createTool(
             ?, ?, ?, ?, ?,
             ?, 0, NULL, ?, ?, NULL,
             ?, ?, ?, ?, 'unknown',
-            vector32(?), ${vecSemantic ? "vector32(?)" : "NULL"}, ?, ?
+            ${vecExpr}, ${vecSemantic ? vecExpr : "NULL"}, ?, ?
           )`,
     args: [
       slug,
@@ -681,16 +784,16 @@ export async function createTool(
       input.pricing,
       JSON.stringify(input.tags),
       JSON.stringify(input.platforms),
-      input.openSource ? 1 : 0,
-      input.mcpSupport ? 1 : 0,
-      input.apiAvailable ? 1 : 0,
-      input.localFirst ? 1 : 0,
-      input.chineseFriendly ? 1 : 0,
+      toSqlBool(input.openSource),
+      toSqlBool(input.mcpSupport),
+      toSqlBool(input.apiAvailable),
+      toSqlBool(input.localFirst),
+      toSqlBool(input.chineseFriendly),
       input.githubRepo ?? null,
       input.installCommand ?? null,
       input.docsUrl ?? null,
       options.status ?? "pending",
-      options.featured ? 1 : 0,
+      toSqlBool(options.featured),
       options.sourceName ?? "community",
       options.sourceExternalId ?? null,
       vecLocal,
@@ -769,11 +872,10 @@ export async function updateTool(
     chineseFriendly: patch.chineseFriendly ?? existing.chineseFriendly,
     status: patch.status ?? existing.status,
     featured: patch.featured ?? existing.featured,
-    editorialNote: patch.editorialNote !== undefined ? patch.editorialNote : existing.editorialNote,
-    githubRepo: patch.githubRepo !== undefined ? patch.githubRepo : existing.githubRepo,
-    installCommand:
-      patch.installCommand !== undefined ? patch.installCommand : existing.installCommand,
-    docsUrl: patch.docsUrl !== undefined ? patch.docsUrl : existing.docsUrl,
+    editorialNote: pickPatch(patch.editorialNote, existing.editorialNote),
+    githubRepo: pickPatch(patch.githubRepo, existing.githubRepo),
+    installCommand: pickPatch(patch.installCommand, existing.installCommand),
+    docsUrl: pickPatch(patch.docsUrl, existing.docsUrl),
   };
 
   const vecLocal = serializeVectorLiteral(
@@ -791,7 +893,7 @@ export async function updateTool(
             category_id = ?, resource_type = ?, pricing = ?, tags_json = ?, platforms_json = ?,
             open_source = ?, mcp_support = ?, api_available = ?, local_first = ?, chinese_friendly = ?,
             status = ?, featured = ?, editorial_note = ?, github_repo = ?, install_command = ?, docs_url = ?,
-            vec_local = vector32(?), updated_at = ?
+            vec_local = ${sqlVectorExpr(ctx)}, updated_at = ?
           WHERE id = ?`,
     args: [
       next.name,
@@ -805,13 +907,13 @@ export async function updateTool(
       next.pricing,
       JSON.stringify(next.tags),
       JSON.stringify(next.platforms),
-      next.openSource ? 1 : 0,
-      next.mcpSupport ? 1 : 0,
-      next.apiAvailable ? 1 : 0,
-      next.localFirst ? 1 : 0,
-      next.chineseFriendly ? 1 : 0,
+      toSqlBool(next.openSource),
+      toSqlBool(next.mcpSupport),
+      toSqlBool(next.apiAvailable),
+      toSqlBool(next.localFirst),
+      toSqlBool(next.chineseFriendly),
       next.status,
-      next.featured ? 1 : 0,
+      toSqlBool(next.featured),
       next.editorialNote,
       next.githubRepo,
       next.installCommand,
@@ -922,18 +1024,66 @@ export async function deleteCategory(id: number, overrideCtx?: DbContext): Promi
 export async function getDataSources(overrideCtx?: DbContext): Promise<DataSourceDTO[]> {
   const ctx = await resolveCtx(overrideCtx);
   const res = await ctx.client.execute("SELECT * FROM data_sources ORDER BY id ASC");
-  return res.rows.map((r) => ({
-    id: Number(r.id),
-    slug: String(r.slug),
-    name: String(r.name),
-    kind: String(r.kind) as DataSourceDTO["kind"],
-    endpoint: String(r.endpoint),
-    enabled: Boolean(Number(r.enabled ?? 1)),
-    lastSyncedAt: r.last_synced_at ? String(r.last_synced_at) : null,
-    lastStatus: r.last_status ? String(r.last_status) : null,
-    lastError: r.last_error ? String(r.last_error) : null,
-    itemsSynced: Number(r.items_synced ?? 0),
-  }));
+  return res.rows.map((r) => {
+    let autoApprove = false;
+    if (typeof r.config_json === "string" && r.config_json) {
+      try {
+        const cfg = JSON.parse(r.config_json) as { autoApprove?: boolean };
+        autoApprove = Boolean(cfg.autoApprove);
+      } catch {
+        // ignore invalid config json
+      }
+    }
+    return {
+      id: Number(r.id),
+      slug: String(r.slug),
+      name: String(r.name),
+      kind: String(r.kind) as DataSourceDTO["kind"],
+      endpoint: String(r.endpoint),
+      enabled: Boolean(Number(r.enabled ?? 1)),
+      autoApprove,
+      lastSyncedAt: r.last_synced_at ? String(r.last_synced_at) : null,
+      lastStatus: r.last_status ? String(r.last_status) : null,
+      lastError: r.last_error ? String(r.last_error) : null,
+      itemsSynced: Number(r.items_synced ?? 0),
+    };
+  });
+}
+
+export async function updateDataSourcePolicy(
+  slug: string,
+  patch: { enabled?: boolean; autoApprove?: boolean },
+  overrideCtx?: DbContext,
+): Promise<DataSourceDTO | null> {
+  const ctx = await resolveCtx(overrideCtx);
+  const res = await ctx.client.execute({
+    sql: "SELECT * FROM data_sources WHERE slug = ? LIMIT 1",
+    args: [slug],
+  });
+  const row = res.rows[0];
+  if (!row) return null;
+
+  let config: Record<string, unknown> = {};
+  if (typeof row.config_json === "string" && row.config_json) {
+    try {
+      config = JSON.parse(row.config_json) as Record<string, unknown>;
+    } catch {
+      config = {};
+    }
+  }
+  if (patch.autoApprove !== undefined) {
+    config.autoApprove = patch.autoApprove;
+  }
+  const nextEnabled =
+    patch.enabled === undefined ? Number(row.enabled ?? 1) : toSqlBool(patch.enabled);
+
+  await ctx.client.execute({
+    sql: "UPDATE data_sources SET enabled = ?, config_json = ?, updated_at = ? WHERE slug = ?",
+    args: [nextEnabled, JSON.stringify(config), new Date().toISOString(), slug],
+  });
+
+  const all = await getDataSources(ctx);
+  return all.find((s) => s.slug === slug) ?? null;
 }
 
 export async function getRecentSyncRuns(

@@ -163,6 +163,66 @@ export function serializeVectorLiteral(vec: number[]): string {
   return `[${vec.map((n) => (Number.isFinite(n) ? Number(n.toFixed(6)) : 0)).join(",")}]`;
 }
 
+/**
+ * Parse stored vector payloads returned by either Cloudflare D1 (`TEXT` JSON arrays
+ * or `BLOB` byte arrays) or libSQL (`Uint8Array` / `ArrayBuffer`).
+ */
+export function parseStoredVector(raw: unknown): number[] | null {
+  if (!raw) return null;
+
+  if (typeof raw === "string") {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed.map((n) => (typeof n === "number" && Number.isFinite(n) ? n : 0));
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+
+  if (raw instanceof Float32Array) {
+    return Array.from(raw);
+  }
+
+  if (raw instanceof Uint8Array && raw.byteLength >= 4 && raw.byteLength % 4 === 0) {
+    const view = new Float32Array(raw.buffer, raw.byteOffset, raw.byteLength / 4);
+    return Array.from(view);
+  }
+
+  if (raw instanceof ArrayBuffer && raw.byteLength >= 4 && raw.byteLength % 4 === 0) {
+    return Array.from(new Float32Array(raw));
+  }
+
+  if (Array.isArray(raw) && raw.length > 0 && typeof raw[0] === "number") {
+    return raw as number[];
+  }
+
+  return null;
+}
+
+/**
+ * Cosine distance in `[0, 2]` matching libSQL's `vector_distance_cos(a, b)` semantics.
+ */
+export function cosineDistance(a: readonly number[], b: readonly number[]): number {
+  if (a.length === 0 || a.length !== b.length) return 1;
+  let dot = 0;
+  let normA = 0;
+  let normB = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    const av = a[i];
+    const bv = b[i];
+    dot += av * bv;
+    normA += av * av;
+    normB += bv * bv;
+  }
+  const denom = Math.sqrt(normA) * Math.sqrt(normB);
+  if (denom === 0) return 1;
+  const sim = Math.max(-1, Math.min(1, dot / denom));
+  return 1 - sim;
+}
+
 export function buildToolEmbeddingText(input: {
   name: string;
   tagline: string;
