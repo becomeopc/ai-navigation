@@ -1,41 +1,25 @@
-# See https://help.github.com/articles/ignoring-files/ for more about ignoring files.
-
-# dependencies
+# Dependencies
 /node_modules
-/.pnp
-.pnp.*
-.yarn/*
-!.yarn/patches
-!.yarn/plugins
-!.yarn/releases
-!.yarn/versions
 
-# testing
-/coverage
+# Build output
+/dist
+/.tanstack
+/.vite
+/.cloudflare
 
-# next.js
-/.next/
-/out/
+# Local SQLite database & backups
+/data/*.db
+/data/*.db-shm
+/data/*.db-wal
+/data/backups/
 
-# production
-/build
-
-# misc
-.DS_Store
-*.pem
-
-# debug
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-.pnpm-debug.log*
-
-# env files
+# Env files
 .env
+.env.local
+.env.*.local
+.dev.vars
 
-# vercel
-.vercel
-
-# typescript
+# Misc
+.DS_Store
 *.tsbuildinfo
-next-env.d.ts
+/coverage

@@ -1,64 +1,46 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+Guidance for working in the **AI Nav (`ai-navigation`)** repository.
 
-## Project Overview
-
-AI Navigation - 一个现代化的人工智能网站导航系统，帮助用户发现、分享和管理优质的 AI 工具与资源。
-
-## Common Commands
+## Commands
 
 ```bash
-# Development
-npm run dev              # Start development server with Turbopack
-npm run build            # Build for production
-npm run start           # Start production server
+# Development & build (Bun + Vite 8 + TanStack Start)
+bun install
+bun run db:setup        # Bootstrap libSQL schema, FTS5, F32_BLOB vectors & 2026 seed data
+bun run dev             # Local dev server (http://localhost:3000)
+bun run build           # Production Bun/Docker bundle
+bun run start           # Run production Bun server (server.ts)
 
-# Code Quality
-npm run lint            # Run ESLint
+# Cloudflare Workers (Turso HTTP + Cron Trigger)
+bun run dev:cf          # Local Worker dev via `cf dev`
+bun run build:cf        # Cloudflare Workers build (`CF_TARGET=1`)
+bun run deploy:cf       # Deploy to Cloudflare Workers
 
-# Database
-npx prisma migrate dev  # Run database migrations
-npx prisma studio       # Open Prisma database GUI
-
-# Data Initialization
-npm run init-data       # Initialize seed data (uses ts-node)
+# Quality gate (run before shipping)
+bun run check           # Biome format/lint + tsc --noEmit + bun test + bun run build
+bun run format          # Auto-format & fix via Biome
+bun run sync            # Run Effect-TS data-source sync & health check CLI
+bun run db:backup       # Atomic online SQLite `VACUUM INTO` backup
 ```
 
 ## Architecture
 
-### Tech Stack
-- **Framework**: Next.js 15 (App Router) + React 18 + TypeScript
-- **Database**: PostgreSQL + Prisma ORM
-- **UI**: Tailwind CSS + shadcn/ui (Radix UI primitives) + Framer Motion
-- **State Management**: Jotai (atoms), React Query, SWR
+- **Framework**: TanStack Start + TanStack Router + React 19 + Vite 8 + Tailwind CSS v4
+- **UI & Client State**: Base UI (`@base-ui/react`), Phosphor Icons, Motion (`motion/react`), TanStack Query, TanStack Table, TanStack Pacer
+- **Database**: Turso / libSQL (`@libsql/client` local `file:./data/ai-navigation.db` & `@libsql/client/web` remote `libsql://` for Cloudflare Workers) + Drizzle ORM
+- **Hybrid Search**: SQLite `FTS5` BM25 + native libSQL `F32_BLOB(64)` cosine distance fused via Reciprocal Rank Fusion (RRF), with optional external `F32_BLOB(1536)` semantic embeddings
+- **Effect-TS Core Pipelines (`src/server/effect/`)**:
+  1. `url-guard.ts` & `enrich.ts` — SSRF-safe HTTP fetching, redirect validation, HTML/GitHub/`llms.txt` extraction, optional AI summarization
+  2. `sync.ts` — Concurrent multi-source sync (GitHub Stars & Trending, Official MCP Registry, OpenRouter Models, SSRF Health Monitor) with `sync_runs` audit logging
+  3. `recommend.ts` — Grounded AI Task-to-Stack Recommender (Anthropic SDK / OpenAI-compatible + zero-key hybrid fallback)
+  4. `mcp.ts` — Pure Web Standards Streamable HTTP MCP Server (`/api/mcp`, JSON-RPC 2.0, 6 tools + 3 resources)
+- **Security**: HttpOnly HS256 JWT cookie sessions (`jose`) + `ADMIN_API_TOKEN` Bearer auth + login rate limiting + strict SSRF guard + forced `pending` status on public/MCP submissions
+- **i18n**: Bilingual ZH / EN dictionary (`src/i18n/`) with zero-FOUC pre-paint theme and locale hydration (`src/lib/paint-state.ts`)
 
-### Route Structure
-- `(admin)` - Admin panel routes (e.g., `/admin`, `/admin/settings`)
-- `(app)` - Public app routes (e.g., `/about`, `/rankings`, `/submit`)
-- `/api` - API routes (RESTful endpoints)
+## Key Contracts
 
-### Database Models (Prisma)
-- `Website` - AI 网站数据 (title, url, description, thumbnail, visits, likes, status)
-- `Category` - 分类 (name, slug)
-- `Setting` - 站点设置 (key-value)
-- `FooterLink` - 底部链接
-
-### Key Files
-- `prisma/schema.prisma` - Database schema
-- `src/lib/db/db.ts` - Database utilities and caching
-- `src/lib/tasks/cron.ts` - Scheduled tasks
-- `src/lib/sync/` - Backup and OSS sync functionality
-
-### Environment Variables
-- `DATABASE_URL` / `DIRECT_URL` - PostgreSQL connection
-- `ADMIN_PASSWORD` - Admin login password
-- `JWT_SECRET` - JWT token secret
-- `OSS_*` - Optional OSS backup configuration
-
-## Development Notes
-
-- Admin routes are under `/admin` with simple password authentication (JWT-based)
-- Website status workflow: pending → approved/rejected
-- Thumbnail generation uses Playwright for scraping website screenshots
-- Theme support via `next-themes` with system/light/dark modes
+- Never bypass `assertSafePublicUrlEffect` / `safeFetchEffect` for outbound URL fetching.
+- All admin routes under `/api/admin/*` must call `requireAdminResponse(request)` first.
+- Every tool create/update/delete must keep `tools_fts` and `vec_local` synchronized.
+- Never commit `.env`, `.dev.vars`, or local `data/*.db` files.

@@ -1,0 +1,27 @@
+services:
+  ai-navigation:
+    build: .
+    container_name: ai-navigation
+    restart: unless-stopped
+    ports:
+      - "${PORT:-3000}:3000"
+    environment:
+      - PUBLIC_ORIGIN=${PUBLIC_ORIGIN:-http://localhost:3000}
+      - DATABASE_URL=${DATABASE_URL:-file:/app/data/ai-navigation.db}
+      - DATABASE_AUTH_TOKEN=${DATABASE_AUTH_TOKEN:-}
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-change-me-in-production}
+      - JWT_SECRET=${JWT_SECRET:-replace-with-at-least-32-random-characters}
+      - ADMIN_API_TOKEN=${ADMIN_API_TOKEN:-}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      - OPENAI_BASE_URL=${OPENAI_BASE_URL:-}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - OPENAI_MODEL=${OPENAI_MODEL:-}
+      - EMBEDDING_BASE_URL=${EMBEDDING_BASE_URL:-}
+      - EMBEDDING_API_KEY=${EMBEDDING_API_KEY:-}
+      - EMBEDDING_MODEL=${EMBEDDING_MODEL:-}
+      - GITHUB_TOKEN=${GITHUB_TOKEN:-}
+    volumes:
+      - ai_nav_data:/app/data
+
+volumes:
+  ai_nav_data:

@@ -1,35 +1,35 @@
-# 使用 Node.js 官方镜像作为基础镜像
-FROM node:22-alpine AS builder
-
-# 设置工作目录
+FROM oven/bun:1-alpine AS deps
 WORKDIR /app
+COPY package.json bun.lock ./
+RUN bun install --frozen-lockfile
 
-# 安装依赖
-COPY package*.json ./
-RUN npm ci
-
-# 复制源代码
+FROM oven/bun:1-alpine AS builder
+WORKDIR /app
+COPY --from=deps /app/node_modules ./node_modules
 COPY . .
+RUN bun run build
 
-# 构建应用
-RUN npm run build
-
-# 生产环境镜像
-FROM node:22-alpine AS runner
-
-# 设置工作目录
+FROM oven/bun:1-alpine AS runner
 WORKDIR /app
+ENV NODE_ENV=production
+ENV PORT=3000
+ENV HOST=0.0.0.0
+ENV DATABASE_URL=file:/app/data/ai-navigation.db
 
-ENV NODE_ENV production
+RUN mkdir -p /app/data && chown -R bun:bun /app
 
-# and other docker env inject
-COPY --from=builder /app/public ./public
-COPY --from=builder /app/.next/standalone ./
-COPY --from=builder /app/.next/static ./.next/static
-COPY --from=builder /app/.next/server ./.next/server
+COPY --from=builder --chown=bun:bun /app/dist ./dist
+COPY --from=builder --chown=bun:bun /app/node_modules ./node_modules
+COPY --from=builder --chown=bun:bun /app/package.json ./package.json
+COPY --from=builder --chown=bun:bun /app/server.ts ./server.ts
+COPY --from=builder --chown=bun:bun /app/src ./src
+COPY --from=builder --chown=bun:bun /app/scripts ./scripts
 
-# 暴露端口
+USER bun
 EXPOSE 3000
+VOLUME ["/app/data"]
 
-# 启动命令
-CMD  node server.js
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD bun -e "fetch('http://127.0.0.1:3000/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+
+CMD ["bun", "run", "server.ts"]
