@@ -310,9 +310,9 @@ describe("BecomeOPC Main Site OIDC SSO", () => {
     }) as typeof fetch;
   }
 
-  it("authenticates main-site RBAC admins and allowlisted ADMIN_EMAILS, and blocks viewers with 403", async () => {
+  it("authenticates allowed OIDC roles (super_admin/ops) with 24h cookies, blocks support/viewers with 403, and supports ADMIN_ROLES/ADMIN_EMAILS", async () => {
     await runWithRuntimeEnv(baseEnv, async () => {
-      // 1. Main-site RBAC is_admin=true user
+      // 1. Main-site super_admin role gets admin with 24h session cookie
       const rbacFlow = await startSsoFlow("/admin");
       const rbacIdToken = await signTestIdToken({
         sub: "usr_rbac_admin",
@@ -333,7 +333,10 @@ describe("BecomeOPC Main Site OIDC SSO", () => {
       );
       expect(rbacCb.status).toBe(302);
       expect(rbacCb.headers.get("location")).toBe("/admin");
-      const rbacSessionCookie = cookiePair(extractSetCookies(rbacCb), ADMIN_SESSION_COOKIE);
+      const rbacCookies = extractSetCookies(rbacCb);
+      const rbacSessionHeader = rbacCookies.find((c) => c.startsWith(`${ADMIN_SESSION_COOKIE}=`));
+      expect(rbacSessionHeader).toContain("Max-Age=86400");
+      const rbacSessionCookie = cookiePair(rbacCookies, ADMIN_SESSION_COOKIE);
       const rbacReq = new Request("https://ainav.becomeopc.com/api/admin/tools", {
         headers: { cookie: rbacSessionCookie },
       });
@@ -343,7 +346,36 @@ describe("BecomeOPC Main Site OIDC SSO", () => {
       expect(rbacSession?.email).toBe("ops@becomeopc.com");
       expect(await requireAdminResponse(rbacReq)).toBeNull();
 
-      // 2. Non-admin BecomeOPC user becomes viewer -> 403 on /api/admin/*
+      // 2. Main-site support role (even with is_admin=true) is NOT allowed into ainav admin -> 403
+      const supportFlow = await startSsoFlow("/admin");
+      const supportIdToken = await signTestIdToken({
+        sub: "usr_support",
+        email: "support@becomeopc.com",
+        email_verified: true,
+        name: "Support Agent",
+        nonce: supportFlow.nonce,
+        is_admin: true,
+        roles: ["support"],
+      });
+      const supportCb = await handleSsoCallback(
+        new Request(
+          `https://ainav.becomeopc.com/api/auth/sso/callback?code=code_support&state=${encodeURIComponent(supportFlow.state)}&iss=${encodeURIComponent(baseEnv.BECOMEOPC_ISSUER)}`,
+          { headers: { cookie: supportFlow.txCookie } },
+        ),
+        { fetchImpl: makeMockOidcFetch("acc_support", supportIdToken) },
+      );
+      const supportCookie = cookiePair(extractSetCookies(supportCb), ADMIN_SESSION_COOKIE);
+      const supportReq = new Request("https://ainav.becomeopc.com/api/admin/tools", {
+        headers: { cookie: supportCookie },
+      });
+      const supportSession = await getRequestSession(supportReq);
+      expect(supportSession?.role).toBe("viewer");
+      expect(supportSession?.roles).toEqual(["support"]);
+      expect(await isAdminRequest(supportReq)).toBe(false);
+      const supportForbidden = await requireAdminResponse(supportReq);
+      expect(supportForbidden?.status).toBe(403);
+
+      // 3. Regular user with no roles becomes viewer -> 403 on /api/admin/*
       const viewerFlow = await startSsoFlow("/admin");
       const viewerIdToken = await signTestIdToken({
         sub: "usr_viewer",
@@ -371,7 +403,7 @@ describe("BecomeOPC Main Site OIDC SSO", () => {
       const forbiddenRes = await requireAdminResponse(viewerReq);
       expect(forbiddenRes?.status).toBe(403);
 
-      // 3. Allowlisted verified ADMIN_EMAILS user gets admin even without is_admin claim
+      // 4. Allowlisted verified ADMIN_EMAILS user gets admin even without roles
       const allowFlow = await startSsoFlow("/admin");
       const allowIdToken = await signTestIdToken({
         sub: "usr_allow",
@@ -391,6 +423,33 @@ describe("BecomeOPC Main Site OIDC SSO", () => {
         await isAdminRequest(
           new Request("https://ainav.becomeopc.com/api/admin/tools", {
             headers: { cookie: allowCookie },
+          }),
+        ),
+      ).toBe(true);
+    });
+
+    // 5. Custom ADMIN_ROLES overrides default role allowlist
+    await runWithRuntimeEnv({ ...baseEnv, ADMIN_ROLES: "ainav_editor" }, async () => {
+      const editorFlow = await startSsoFlow("/admin");
+      const editorIdToken = await signTestIdToken({
+        sub: "usr_editor",
+        email: "editor@becomeopc.com",
+        email_verified: true,
+        nonce: editorFlow.nonce,
+        roles: ["ainav_editor"],
+      });
+      const editorCb = await handleSsoCallback(
+        new Request(
+          `https://ainav.becomeopc.com/api/auth/sso/callback?code=code_ed&state=${encodeURIComponent(editorFlow.state)}&iss=${encodeURIComponent(baseEnv.BECOMEOPC_ISSUER)}`,
+          { headers: { cookie: editorFlow.txCookie } },
+        ),
+        { fetchImpl: makeMockOidcFetch("acc_ed", editorIdToken) },
+      );
+      const editorCookie = cookiePair(extractSetCookies(editorCb), ADMIN_SESSION_COOKIE);
+      expect(
+        await isAdminRequest(
+          new Request("https://ainav.becomeopc.com/api/admin/tools", {
+            headers: { cookie: editorCookie },
           }),
         ),
       ).toBe(true);

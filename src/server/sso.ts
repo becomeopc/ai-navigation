@@ -7,6 +7,7 @@ import {
   getJwtSecretBytes,
   issueSessionToken,
   parseAdminEmails,
+  parseAdminRoles,
   parseCookie,
   timingSafeStringEqual,
 } from "./auth";
@@ -19,6 +20,7 @@ export interface BecomeOpcSsoConfig {
   issuer: string;
   clientId: string;
   clientSecret: string;
+  adminRoles: ReadonlySet<string>;
   adminEmails: ReadonlySet<string>;
 }
 
@@ -50,6 +52,7 @@ export function getBecomeOpcSsoConfig(): BecomeOpcSsoConfig | null {
     issuer,
     clientId,
     clientSecret,
+    adminRoles: parseAdminRoles(getRuntimeEnv("ADMIN_ROLES")),
     adminEmails: parseAdminEmails(getRuntimeEnv("ADMIN_EMAILS")),
   };
 }
@@ -199,14 +202,15 @@ export function resolveOidcAdminAccess(
   claims: {
     email?: string;
     emailVerified?: boolean;
-    isAdminClaim?: boolean;
     roles?: string[];
   },
+  adminRoles: ReadonlySet<string>,
   adminEmails: ReadonlySet<string>,
 ): { isAdmin: boolean; roles: string[] } {
   const roles = claims.roles ? [...claims.roles] : [];
-  if (claims.isAdminClaim === true) {
-    return { isAdmin: true, roles: roles.length > 0 ? roles : ["admin"] };
+  const hasAllowedRole = roles.some((role) => adminRoles.has(role.trim().toLowerCase()));
+  if (hasAllowedRole) {
+    return { isAdmin: true, roles };
   }
   if (
     claims.emailVerified === true &&
@@ -333,11 +337,11 @@ export async function handleSsoCallback(
   const emailVerified = verifiedPayload.email_verified === true;
   const name = typeof verifiedPayload.name === "string" ? verifiedPayload.name : undefined;
   const picture = typeof verifiedPayload.picture === "string" ? verifiedPayload.picture : undefined;
-  const isAdminClaim = verifiedPayload.is_admin === true;
   const rolesClaim = extractStringArray(verifiedPayload.roles);
 
   const access = resolveOidcAdminAccess(
-    { email, emailVerified, isAdminClaim, roles: rolesClaim },
+    { email, emailVerified, roles: rolesClaim },
+    config.adminRoles,
     config.adminEmails,
   );
 

@@ -62,6 +62,7 @@ export default defineConfig({
       PUBLIC_ORIGIN: bindings.text(hostEnv("PUBLIC_ORIGIN") || "https://ainav.becomeopc.com"),
       BECOMEOPC_ISSUER: bindings.text(hostEnv("BECOMEOPC_ISSUER") || "https://becomeopc.com/auth"),
       BECOMEOPC_CLIENT_ID: bindings.text(hostEnv("BECOMEOPC_CLIENT_ID") || "ai-navigation"),
+      ADMIN_ROLES: bindings.text(hostEnv("ADMIN_ROLES")),
       ADMIN_EMAILS: bindings.text(hostEnv("ADMIN_EMAILS")),
       JWT_SECRET: bindings.secret(),
       OPENAI_BASE_URL: bindings.text(hostEnv("OPENAI_BASE_URL")),

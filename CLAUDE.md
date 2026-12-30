@@ -38,7 +38,7 @@ bun run db:backup       # Atomic online SQLite `VACUUM INTO` backup
   2. `sync.ts` — Concurrent 6-source sync (GitHub Stars & Multi-Topic Trending, Official MCP Registry, OpenRouter Models, Hugging Face Trending, Show HN AI, SSRF Health Monitor) with configurable `autoApprove` gates & `sync_runs` audit logging
   3. `recommend.ts` — Grounded AI Task-to-Stack Recommender with strict catalog slug verification
   4. `mcp.ts` — Pure Web Standards Streamable HTTP MCP Server (`/api/mcp`, JSON-RPC 2.0, 6 tools + 3 resources)
-- **Security**: BecomeOPC main-site OIDC SSO (PKCE S256 + RS256 JWKS verification + `is_admin`/`ADMIN_EMAILS` authorization) + optional local `ADMIN_PASSWORD` fallback + HttpOnly HS256 JWT cookie sessions (`jose`, fail-closed) + `ADMIN_API_TOKEN` Bearer auth + login rate limiting + strict SSRF guard (including IPv4-mapped IPv6 hex decoding) + forced `pending` status on public/MCP submissions
+- **Security**: BecomeOPC main-site OIDC SSO (PKCE S256 + RS256 JWKS verification + `roles` allowlist `ADMIN_ROLES` / `ADMIN_EMAILS` authorization) + optional local `ADMIN_PASSWORD` fallback + 24h HttpOnly HS256 JWT cookie sessions (`jose`, fail-closed) + `ADMIN_API_TOKEN` Bearer auth + login rate limiting + strict SSRF guard (including IPv4-mapped IPv6 hex decoding) + forced `pending` status on public/MCP submissions
 - **i18n**: Bilingual ZH / EN dictionary (`src/i18n/`) with SSR cookie detection and zero-FOUC pre-paint theme/locale hydration (`src/lib/paint-state.ts`)
 
 ## Code Style & Control-Flow Standards (Enforced by Biome)

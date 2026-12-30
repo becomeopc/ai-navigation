@@ -5,7 +5,8 @@ import { getRuntimeEnv } from "./runtime-env";
 export const ADMIN_SESSION_COOKIE = "ai_nav_admin";
 export const DEFAULT_BECOMEOPC_ISSUER = "https://becomeopc.com/auth";
 export const DEFAULT_BECOMEOPC_CLIENT_ID = "ai-navigation";
-const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
+export const DEFAULT_ADMIN_ROLES = ["super_admin", "ops"] as const;
+export const SESSION_TTL_SECONDS = 60 * 60 * 24; // 24 hours
 
 export type AuthProvider = "becomeopc" | "password" | "token";
 export type SessionRole = "admin" | "viewer";
@@ -38,6 +39,17 @@ export function parseAdminEmails(raw: string | undefined): ReadonlySet<string> {
     .split(/[\s,;]+/)
     .map((entry) => entry.trim().toLowerCase())
     .filter((entry) => entry.includes("@"));
+  return new Set(entries);
+}
+
+export function parseAdminRoles(raw: string | undefined): ReadonlySet<string> {
+  const entries = (raw ?? "")
+    .split(/[\s,;]+/)
+    .map((entry) => entry.trim().toLowerCase())
+    .filter(Boolean);
+  if (entries.length === 0) {
+    return new Set(DEFAULT_ADMIN_ROLES);
+  }
   return new Set(entries);
 }
 
