@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Submit a tool
+    url: https://ainav.becomeopc.com/submit
+    about: Suggest a tool for the catalog — submissions are reviewed in the built-in queue, not in issues.
+  - name: Live site
+    url: https://ainav.becomeopc.com
+    about: Browse the AI Nav catalog.

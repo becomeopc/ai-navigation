@@ -1,0 +1,56 @@
+name: Submit a tool
+description: Suggest a tool for the AI Nav catalog — please use the /submit page first
+title: "Submit: "
+labels: ["submission"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The canonical way to submit a tool is the review queue at
+        https://ainav.becomeopc.com/submit (or the MCP `submit_tool` tool for agents).
+        Submissions there are structured, reviewed faster, and enter the catalog
+        directly after approval. Use this form only if the submit page does not
+        work for you.
+  - type: input
+    id: name
+    attributes:
+      label: Tool name
+    validations:
+      required: true
+  - type: input
+    id: url
+    attributes:
+      label: Official URL
+    validations:
+      required: true
+  - type: dropdown
+    id: category
+    attributes:
+      label: Category
+      options:
+        - Models & Chat
+        - Coding Agents
+        - MCP Ecosystem
+        - Agent Frameworks & Workflows
+        - Local Inference & Routing
+        - Image & Design
+        - Video & Motion
+        - Audio & Voice
+        - Research & Knowledge
+        - Writing & Productivity
+    validations:
+      required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: One-line summary and pricing
+      description: What it does, and how it is priced (free / freemium / paid).
+    validations:
+      required: true
+  - type: checkboxes
+    id: disclosure
+    attributes:
+      label: Disclosure
+      options:
+        - label: I am affiliated with this product (self-submission), or I have disclosed my affiliation above.
+          required: false
