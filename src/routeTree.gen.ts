@@ -40,6 +40,8 @@ import { Route as ApiAdminCategoriesIdRouteImport } from './routes/api/admin/cat
 import { Route as ApiAdminFooterLinksIdRouteImport } from './routes/api/admin/footer-links.$id'
 import { Route as ApiAdminSourcesSlugRouteImport } from './routes/api/admin/sources.$slug'
 import { Route as ApiAdminToolsIdRouteImport } from './routes/api/admin/tools.$id'
+import { Route as ApiAuthSsoCallbackRouteImport } from './routes/api/auth/sso.callback'
+import { Route as ApiAuthSsoLoginRouteImport } from './routes/api/auth/sso.login'
 import { Route as ApiToolsIdLikeRouteImport } from './routes/api/tools/$id.like'
 import { Route as ApiToolsIdVisitRouteImport } from './routes/api/tools/$id.visit'
 import { Route as ApiV1ToolsSlugRouteImport } from './routes/api/v1/tools.$slug'
@@ -199,6 +201,16 @@ const ApiAdminToolsIdRoute = ApiAdminToolsIdRouteImport.update({
   path: '/$id',
   getParentRoute: () => ApiAdminToolsRoute,
 } as any)
+const ApiAuthSsoCallbackRoute = ApiAuthSsoCallbackRouteImport.update({
+  id: '/api/auth/sso/callback',
+  path: '/api/auth/sso/callback',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiAuthSsoLoginRoute = ApiAuthSsoLoginRouteImport.update({
+  id: '/api/auth/sso/login',
+  path: '/api/auth/sso/login',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiToolsIdLikeRoute = ApiToolsIdLikeRouteImport.update({
   id: '/api/tools/$id/like',
   path: '/api/tools/$id/like',
@@ -247,6 +259,8 @@ export interface FileRoutesByFullPath {
   '/api/admin/footer-links/$id': typeof ApiAdminFooterLinksIdRoute
   '/api/admin/sources/$slug': typeof ApiAdminSourcesSlugRoute
   '/api/admin/tools/$id': typeof ApiAdminToolsIdRoute
+  '/api/auth/sso/callback': typeof ApiAuthSsoCallbackRoute
+  '/api/auth/sso/login': typeof ApiAuthSsoLoginRoute
   '/api/tools/$id/like': typeof ApiToolsIdLikeRoute
   '/api/tools/$id/visit': typeof ApiToolsIdVisitRoute
   '/api/v1/tools/$slug': typeof ApiV1ToolsSlugRoute
@@ -283,6 +297,8 @@ export interface FileRoutesByTo {
   '/api/admin/footer-links/$id': typeof ApiAdminFooterLinksIdRoute
   '/api/admin/sources/$slug': typeof ApiAdminSourcesSlugRoute
   '/api/admin/tools/$id': typeof ApiAdminToolsIdRoute
+  '/api/auth/sso/callback': typeof ApiAuthSsoCallbackRoute
+  '/api/auth/sso/login': typeof ApiAuthSsoLoginRoute
   '/api/tools/$id/like': typeof ApiToolsIdLikeRoute
   '/api/tools/$id/visit': typeof ApiToolsIdVisitRoute
   '/api/v1/tools/$slug': typeof ApiV1ToolsSlugRoute
@@ -320,6 +336,8 @@ export interface FileRoutesById {
   '/api/admin/footer-links/$id': typeof ApiAdminFooterLinksIdRoute
   '/api/admin/sources/$slug': typeof ApiAdminSourcesSlugRoute
   '/api/admin/tools/$id': typeof ApiAdminToolsIdRoute
+  '/api/auth/sso/callback': typeof ApiAuthSsoCallbackRoute
+  '/api/auth/sso/login': typeof ApiAuthSsoLoginRoute
   '/api/tools/$id/like': typeof ApiToolsIdLikeRoute
   '/api/tools/$id/visit': typeof ApiToolsIdVisitRoute
   '/api/v1/tools/$slug': typeof ApiV1ToolsSlugRoute
@@ -358,6 +376,8 @@ export interface FileRouteTypes {
     | '/api/admin/footer-links/$id'
     | '/api/admin/sources/$slug'
     | '/api/admin/tools/$id'
+    | '/api/auth/sso/callback'
+    | '/api/auth/sso/login'
     | '/api/tools/$id/like'
     | '/api/tools/$id/visit'
     | '/api/v1/tools/$slug'
@@ -394,6 +414,8 @@ export interface FileRouteTypes {
     | '/api/admin/footer-links/$id'
     | '/api/admin/sources/$slug'
     | '/api/admin/tools/$id'
+    | '/api/auth/sso/callback'
+    | '/api/auth/sso/login'
     | '/api/tools/$id/like'
     | '/api/tools/$id/visit'
     | '/api/v1/tools/$slug'
@@ -430,6 +452,8 @@ export interface FileRouteTypes {
     | '/api/admin/footer-links/$id'
     | '/api/admin/sources/$slug'
     | '/api/admin/tools/$id'
+    | '/api/auth/sso/callback'
+    | '/api/auth/sso/login'
     | '/api/tools/$id/like'
     | '/api/tools/$id/visit'
     | '/api/v1/tools/$slug'
@@ -464,6 +488,8 @@ export interface RootRouteChildren {
   ApiV1ToolsRoute: typeof ApiV1ToolsRouteWithChildren
   ApiV1TrendingRoute: typeof ApiV1TrendingRoute
   ApiAdminSourcesSlugRoute: typeof ApiAdminSourcesSlugRoute
+  ApiAuthSsoCallbackRoute: typeof ApiAuthSsoCallbackRoute
+  ApiAuthSsoLoginRoute: typeof ApiAuthSsoLoginRoute
   ApiToolsIdLikeRoute: typeof ApiToolsIdLikeRoute
   ApiToolsIdVisitRoute: typeof ApiToolsIdVisitRoute
 }
@@ -687,6 +713,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiAdminToolsIdRouteImport
       parentRoute: typeof ApiAdminToolsRoute
     }
+    '/api/auth/sso/callback': {
+      id: '/api/auth/sso/callback'
+      path: '/api/auth/sso/callback'
+      fullPath: '/api/auth/sso/callback'
+      preLoaderRoute: typeof ApiAuthSsoCallbackRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/auth/sso/login': {
+      id: '/api/auth/sso/login'
+      path: '/api/auth/sso/login'
+      fullPath: '/api/auth/sso/login'
+      preLoaderRoute: typeof ApiAuthSsoLoginRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/tools/$id/like': {
       id: '/api/tools/$id/like'
       path: '/api/tools/$id/like'
@@ -786,6 +826,8 @@ const rootRouteChildren: RootRouteChildren = {
   ApiV1ToolsRoute: ApiV1ToolsRouteWithChildren,
   ApiV1TrendingRoute: ApiV1TrendingRoute,
   ApiAdminSourcesSlugRoute: ApiAdminSourcesSlugRoute,
+  ApiAuthSsoCallbackRoute: ApiAuthSsoCallbackRoute,
+  ApiAuthSsoLoginRoute: ApiAuthSsoLoginRoute,
   ApiToolsIdLikeRoute: ApiToolsIdLikeRoute,
   ApiToolsIdVisitRoute: ApiToolsIdVisitRoute,
 }

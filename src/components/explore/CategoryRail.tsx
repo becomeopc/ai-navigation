@@ -13,6 +13,7 @@ import { CategoryIcon } from "~/components/ui/category-icon";
 import { DialogClose, DialogContent, DialogRoot, DialogTitle } from "~/components/ui/dialog";
 import { Tooltip } from "~/components/ui/tooltip";
 import { useI18n } from "~/i18n/context";
+import { getCategoryAccent } from "~/lib/category-accent";
 import { cn } from "~/lib/cn";
 import type { CategoryDTO, PricingTier, ResourceType } from "~/lib/types";
 import { PRICING_TIERS, RESOURCE_TYPES } from "~/lib/types";
@@ -183,6 +184,7 @@ export function DesktopCategoryRail({
           {categories.map((cat) => {
             const active = filters.category === cat.slug;
             const label = locale === "en" ? cat.nameEn : cat.name;
+            const accent = getCategoryAccent(cat.slug);
             const row = (
               <button
                 key={cat.slug}
@@ -198,7 +200,10 @@ export function DesktopCategoryRail({
                 <span className="flex h-9 w-10 shrink-0 items-center justify-center">
                   <CategoryIcon
                     name={cat.icon}
-                    className={cn("h-4 w-4", active && "text-brand-signal")}
+                    className={cn(
+                      "h-4 w-4 transition-colors",
+                      active ? accent.textClass : "text-subtle-foreground",
+                    )}
                     weight={active ? "duotone" : "regular"}
                   />
                 </span>

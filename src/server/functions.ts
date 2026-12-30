@@ -4,6 +4,7 @@ import { LOCALE_COOKIE } from "~/lib/theme";
 import type { Locale, SearchFilters } from "~/lib/types";
 import {
   getCategoriesWithCounts,
+  getFeaturedCoverTools,
   getFooterLinks,
   getOverviewStats,
   getRankings,
@@ -46,12 +47,13 @@ export const getShellDataFn = createServerFn({ method: "GET" }).handler(async ()
 export const getExploreDataFn = createServerFn({ method: "GET" })
   .validator((input: SearchFilters) => input)
   .handler(async ({ data }) => {
-    const [catalog, categories, stats] = await Promise.all([
-      searchTools({ ...data, status: "approved", pageSize: data.pageSize ?? 18 }),
+    const [catalog, featuredShowcase, categories, stats] = await Promise.all([
+      searchTools({ ...data, status: "approved", pageSize: data.pageSize ?? 24 }),
+      getFeaturedCoverTools(9),
       getCategoriesWithCounts(),
       getOverviewStats(),
     ]);
-    return { catalog, categories, stats };
+    return { catalog, featuredShowcase, categories, stats };
   });
 
 export const getToolDetailFn = createServerFn({ method: "GET" })

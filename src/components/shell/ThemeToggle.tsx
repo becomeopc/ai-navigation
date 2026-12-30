@@ -48,7 +48,7 @@ export function ThemeToggle() {
       onClick={next}
       aria-label={label}
       title={label}
-      className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border-subtle bg-surface text-foreground-secondary hover:border-border-strong hover:text-foreground transition-colors cursor-pointer"
+      className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-foreground-secondary hover:bg-hover hover:text-foreground transition-colors cursor-pointer"
     >
       <Icon className="h-4 w-4" />
     </button>

@@ -3,17 +3,20 @@ import {
   ArrowRight,
   ArrowsClockwise,
   ArrowsDownUp,
+  CaretDown,
   Check,
-  Lock,
+  Compass,
+  Key,
   PencilSimple,
   Plus,
+  ShieldWarning,
   SignOut,
   Star,
   Trash,
   X,
 } from "@phosphor-icons/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { createFileRoute, useRouter } from "@tanstack/react-router";
+import { createFileRoute, Link, useRouter } from "@tanstack/react-router";
 import {
   type ColumnDef,
   flexRender,
@@ -46,21 +49,102 @@ import {
   type ToolStatus,
 } from "~/lib/types";
 
+interface AdminAuthUser {
+  sub: string;
+  email?: string;
+  name?: string;
+  picture?: string;
+  provider: "becomeopc" | "password" | "token";
+  role: "admin" | "viewer";
+  roles: string[];
+}
+
+interface AdminAuthResponse {
+  authenticated: boolean;
+  signedIn: boolean;
+  user: AdminAuthUser | null;
+  methods: {
+    sso: boolean;
+    password: boolean;
+  };
+}
+
 export const Route = createFileRoute("/admin")({
+  validateSearch: (search: Record<string, unknown>): { auth_error?: string } =>
+    typeof search.auth_error === "string" ? { auth_error: search.auth_error } : {},
   component: AdminConsolePage,
 });
 
+function resolveAuthErrorMessage(
+  code: string | undefined,
+  adminCopy: {
+    authErrorGeneric: string;
+    authErrorDenied: string;
+    authErrorState: string;
+    authErrorUnconfigured: string;
+  },
+): string | null {
+  if (!code) return null;
+  const map: Record<string, string> = {
+    provider_denied: adminCopy.authErrorDenied,
+    invalid_state: adminCopy.authErrorState,
+    sso_unconfigured: adminCopy.authErrorUnconfigured,
+    issuer_mismatch: adminCopy.authErrorGeneric,
+    token_exchange_failed: adminCopy.authErrorGeneric,
+    invalid_id_token: adminCopy.authErrorGeneric,
+  };
+  return map[code] ?? adminCopy.authErrorGeneric;
+}
+
+function resolveLoginSubtitle(
+  methods: { sso: boolean; password: boolean },
+  adminCopy: {
+    loginDescSso: string;
+    loginDescPassword: string;
+    loginDescUnconfigured: string;
+  },
+): string {
+  if (methods.sso) return adminCopy.loginDescSso;
+  if (methods.password) return adminCopy.loginDescPassword;
+  return adminCopy.loginDescUnconfigured;
+}
+
+function getUserInitial(user: AdminAuthUser): string {
+  const source = user.name?.trim() || user.email?.trim() || "A";
+  return source.charAt(0).toUpperCase();
+}
+
+function UserAvatar({ user }: { user: AdminAuthUser }) {
+  if (user.picture) {
+    return (
+      <img
+        src={user.picture}
+        alt={user.name || user.email || "Admin"}
+        referrerPolicy="no-referrer"
+        className="h-7 w-7 rounded-full border border-border object-cover shrink-0"
+      />
+    );
+  }
+  return (
+    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-border bg-muted text-xs font-semibold text-foreground">
+      {getUserInitial(user)}
+    </span>
+  );
+}
+
 function AdminConsolePage() {
   const { t } = useI18n();
+  const { auth_error: authErrorCode } = Route.useSearch();
   const queryClient = useQueryClient();
   const [password, setPassword] = useState("");
   const [loginError, setLoginError] = useState<string | null>(null);
+  const [localPasswordOpen, setLocalPasswordOpen] = useState(false);
 
   const authQuery = useQuery({
     queryKey: ["admin-auth"],
     queryFn: async () => {
       const res = await fetch("/api/auth/me");
-      return (await res.json()) as { authenticated: boolean };
+      return (await res.json()) as AdminAuthResponse;
     },
   });
 
@@ -96,57 +180,206 @@ function AdminConsolePage() {
 
   if (authQuery.isLoading) {
     return (
-      <div className="container-app py-16 text-center text-sm text-muted-foreground">
+      <div className="mx-auto flex min-h-[calc(100vh-11rem)] w-full max-w-[400px] items-center justify-center px-4 py-12 text-sm text-muted-foreground">
         {t.common.loading}
       </div>
     );
   }
 
-  if (!authQuery.data?.authenticated) {
+  const authData = authQuery.data;
+  const methods = authData?.methods ?? { sso: false, password: false };
+  const ssoErrorMessage = resolveAuthErrorMessage(authErrorCode, t.admin);
+
+  if (authData?.signedIn && !authData.authenticated && authData.user) {
+    const signedInUser = authData.user;
     return (
-      <div className="container-app max-w-[420px] py-20">
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            loginMutation.mutate(password);
-          }}
-          className="rounded-xl border border-border bg-surface p-6 shadow-xs space-y-4"
-        >
-          <div className="flex items-center gap-2.5">
-            <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-muted text-foreground">
-              <Lock className="h-4 w-4" weight="duotone" />
+      <div className="mx-auto flex min-h-[calc(100vh-11rem)] w-full max-w-[400px] items-center justify-center px-4 py-12">
+        <div className="editorial-frame w-full rounded-xl p-6 sm:p-7 space-y-5">
+          <div className="flex items-start gap-3">
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border border-warning-border bg-warning-soft text-warning">
+              <ShieldWarning className="h-4 w-4" weight="duotone" />
             </span>
-            <div>
-              <h1 className="text-base font-semibold text-foreground">{t.admin.loginTitle}</h1>
-              <p className="text-xs text-muted-foreground">{t.admin.loginDesc}</p>
+            <div className="min-w-0 space-y-1">
+              <h1 className="text-base font-semibold text-foreground">{t.admin.forbiddenTitle}</h1>
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                {t.admin.forbiddenDesc}
+              </p>
             </div>
           </div>
 
-          <input
-            type="password"
-            required
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            placeholder={t.admin.passwordPlaceholder}
-            autoFocus
-            className="h-9 w-full rounded-lg border border-border bg-field px-3 text-sm text-foreground focus:border-brand-signal focus:outline-none"
-          />
+          <div className="flex items-center gap-3 rounded-xl border border-border-subtle bg-shell px-3.5 py-2.5">
+            <UserAvatar user={signedInUser} />
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-xs font-medium text-foreground">
+                {signedInUser.name || signedInUser.email || signedInUser.sub}
+              </p>
+              {signedInUser.email && signedInUser.name && (
+                <p className="truncate text-[11px] text-muted-foreground">{signedInUser.email}</p>
+              )}
+            </div>
+            <Badge tone="neutral">{t.admin.providerBecomeOpc}</Badge>
+          </div>
 
-          {loginError && <p className="text-xs text-destructive">{loginError}</p>}
-
-          <Button
-            type="submit"
-            variant="primary"
-            size="md"
-            disabled={loginMutation.isPending}
-            className="w-full"
-          >
-            {t.admin.loginButton}
-          </Button>
-        </form>
+          <div className="flex flex-col gap-2">
+            <Button
+              type="button"
+              variant="primary"
+              size="md"
+              disabled={logoutMutation.isPending}
+              onClick={() => logoutMutation.mutate()}
+              className="h-10 w-full"
+            >
+              <SignOut className="h-4 w-4" />
+              {t.admin.switchAccount}
+            </Button>
+            <Link to="/" className="w-full">
+              <Button type="button" variant="ghost" size="sm" className="w-full">
+                <ArrowLeft className="h-3.5 w-3.5" />
+                {t.admin.backToExplore}
+              </Button>
+            </Link>
+          </div>
+        </div>
       </div>
     );
   }
+
+  if (!authData?.authenticated) {
+    const showPasswordDirectly = !methods.sso && methods.password;
+    const showPasswordForm =
+      showPasswordDirectly || (methods.sso && methods.password && localPasswordOpen);
+
+    return (
+      <div className="mx-auto flex min-h-[calc(100vh-11rem)] w-full max-w-[400px] items-center justify-center px-4 py-12">
+        <div className="editorial-frame w-full rounded-xl p-6 sm:p-7 space-y-5">
+          <div className="space-y-3">
+            <div className="flex items-center gap-2.5">
+              <span className="brand-mark flex h-8 w-8 shrink-0 items-center justify-center rounded-[9px]">
+                <Compass className="h-4 w-4" weight="bold" />
+              </span>
+              <span className="text-sm font-semibold tracking-[-0.02em] text-foreground">
+                {t.brand}
+              </span>
+            </div>
+            <div className="space-y-1">
+              <h1 className="text-lg font-semibold text-foreground">{t.admin.loginTitle}</h1>
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                {resolveLoginSubtitle(methods, t.admin)}
+              </p>
+            </div>
+          </div>
+
+          {ssoErrorMessage && (
+            <div
+              role="alert"
+              className="rounded-xl border border-destructive-border bg-destructive-soft px-3.5 py-2.5 text-xs text-destructive"
+            >
+              {ssoErrorMessage}
+            </div>
+          )}
+
+          {methods.sso && (
+            <div className="space-y-2.5">
+              <a
+                href="/api/auth/sso/login?return_to=/admin"
+                className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-primary px-4 text-[13.5px] font-medium text-primary-foreground shadow-xs transition-colors hover:bg-primary-hover focus-visible:outline-none"
+              >
+                <span>{t.admin.ssoButton}</span>
+                <ArrowRight className="h-4 w-4" />
+              </a>
+              <p className="text-center text-balance text-[11.5px] leading-relaxed text-subtle-foreground">
+                {t.admin.ssoHint}
+              </p>
+            </div>
+          )}
+
+          {methods.sso && methods.password && (
+            <div className="border-t border-border-subtle pt-4">
+              <button
+                type="button"
+                onClick={() => setLocalPasswordOpen((open) => !open)}
+                aria-expanded={localPasswordOpen}
+                className="flex w-full items-center justify-between text-xs font-medium text-muted-foreground transition-colors hover:text-foreground cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <Key className="h-3.5 w-3.5" />
+                  {t.admin.localPasswordToggle}
+                </span>
+                <CaretDown
+                  className={
+                    localPasswordOpen
+                      ? "h-3.5 w-3.5 rotate-180 transition-transform duration-150"
+                      : "h-3.5 w-3.5 transition-transform duration-150"
+                  }
+                />
+              </button>
+            </div>
+          )}
+
+          {showPasswordForm && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                loginMutation.mutate(password);
+              }}
+              className="space-y-3"
+            >
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="admin-password-input"
+                  className="block text-xs font-medium text-foreground-secondary"
+                >
+                  {t.admin.passwordLabel}
+                </label>
+                <input
+                  id="admin-password-input"
+                  type="password"
+                  autoComplete="current-password"
+                  required
+                  value={password}
+                  onChange={(e) => {
+                    setPassword(e.target.value);
+                    if (loginError) setLoginError(null);
+                  }}
+                  placeholder={t.admin.passwordPlaceholder}
+                  autoFocus={showPasswordDirectly}
+                  className="h-10 w-full rounded-lg border border-border bg-field px-3 text-sm text-foreground transition-colors focus:border-brand-signal focus:outline-none"
+                />
+              </div>
+
+              {loginError && (
+                <p role="alert" className="text-xs text-destructive">
+                  {loginError}
+                </p>
+              )}
+
+              <Button
+                type="submit"
+                variant={methods.sso ? "secondary" : "primary"}
+                size="md"
+                disabled={loginMutation.isPending}
+                className="h-10 w-full"
+              >
+                {loginMutation.isPending ? t.admin.loggingIn : t.admin.loginButton}
+              </Button>
+            </form>
+          )}
+
+          <div className="border-t border-border-subtle pt-3 text-center">
+            <Link
+              to="/"
+              className="inline-flex items-center gap-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              {t.admin.backToExplore}
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const adminUser = authData.user;
 
   return (
     <div className="container-app max-w-[1160px] py-8 space-y-6">
@@ -155,10 +388,32 @@ function AdminConsolePage() {
           <h1 className="text-2xl font-semibold text-foreground">{t.admin.title}</h1>
           <p className="text-sm text-muted-foreground">{t.admin.subtitle}</p>
         </div>
-        <Button variant="secondary" size="sm" onClick={() => logoutMutation.mutate()}>
-          <SignOut className="h-4 w-4" />
-          {t.admin.logoutButton}
-        </Button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          {adminUser && (
+            <div className="flex items-center gap-2 rounded-lg border border-border-subtle bg-shell px-2.5 py-1.5">
+              <UserAvatar user={adminUser} />
+              <div className="min-w-0">
+                <p className="max-w-[180px] truncate text-xs font-medium text-foreground">
+                  {adminUser.name || adminUser.email || t.admin.providerLocal}
+                </p>
+                {adminUser.provider === "becomeopc" && adminUser.email && adminUser.name && (
+                  <p className="max-w-[180px] truncate text-[11px] text-muted-foreground">
+                    {adminUser.email}
+                  </p>
+                )}
+              </div>
+              <Badge tone={adminUser.provider === "becomeopc" ? "brand" : "neutral"}>
+                {adminUser.provider === "becomeopc"
+                  ? t.admin.providerBecomeOpc
+                  : t.admin.providerLocal}
+              </Badge>
+            </div>
+          )}
+          <Button variant="secondary" size="sm" onClick={() => logoutMutation.mutate()}>
+            <SignOut className="h-4 w-4" />
+            {t.admin.logoutButton}
+          </Button>
+        </div>
       </div>
 
       <TabsRoot defaultValue="tools" className="space-y-5">

@@ -4,6 +4,14 @@ import { ensureSeeded, rebuildFtsIndex } from "~/db/seed";
 import { buildToolEmbeddingText, computeLocalVector, serializeVectorLiteral } from "~/db/vectors";
 import type { DataSourceKind, PricingTier, ResourceType, SyncRunDTO } from "~/lib/types";
 import { getRuntimeEnv } from "../runtime-env";
+import {
+  type AiCuratedResult,
+  curateCandidateWithAi,
+  isLowSignalGitHubRepo,
+  isQuantizedOrNoisyHfModel,
+  isTrustedOpenRouterVendor,
+  probeCoverImageEffect,
+} from "./curate";
 import { SyncSourceError } from "./errors";
 import { normalizePublicUrl, safeFetchEffect } from "./url-guard";
 
@@ -18,6 +26,7 @@ interface SyncStats {
 interface SourceConfig {
   autoApprove?: boolean;
   autoApproveMinStars?: number;
+  trustedVendorsOnly?: boolean;
   topics?: string[];
   discoverLimit?: number;
   minStars?: number;
@@ -128,6 +137,32 @@ function classifyIngestedTool(text: string): {
   return { categorySlug: "models-chat", resourceType: "model", mcpSupport, localFirst };
 }
 
+async function findExistingToolId(
+  ctx: DbContext,
+  url: string,
+  sourceName: string,
+  sourceExternalId: string,
+  githubRepo?: string | null,
+): Promise<number | null> {
+  const normalizedUrl = normalizePublicUrl(url);
+  const dup = await ctx.client.execute({
+    sql: `SELECT id FROM tools
+          WHERE url = ?
+             OR (source_name = ? AND source_external_id = ?)
+             ${githubRepo ? "OR github_repo = ?" : ""}
+          LIMIT 1`,
+    args: githubRepo
+      ? [normalizedUrl, sourceName, sourceExternalId, githubRepo]
+      : [normalizedUrl, sourceName, sourceExternalId],
+  });
+  return dup.rows.length > 0 ? Number(dup.rows[0].id) : null;
+}
+
+function shouldRejectByAi(draft: AiCuratedResult | null): boolean {
+  if (!draft) return false;
+  return !draft.isRealTool || draft.qualityScore < 65;
+}
+
 async function upsertIngestedTool(
   ctx: DbContext,
   catMap: Map<string, number>,
@@ -140,6 +175,7 @@ async function upsertIngestedTool(
     descriptionEn: string;
     url: string;
     iconUrl?: string | null;
+    coverUrl?: string | null;
     categorySlug: string;
     resourceType: ResourceType;
     pricing: PricingTier;
@@ -162,25 +198,22 @@ async function upsertIngestedTool(
   },
 ): Promise<"added" | "updated"> {
   const normalizedUrl = normalizePublicUrl(item.url);
-  const dup = await ctx.client.execute({
-    sql: `SELECT id FROM tools
-          WHERE url = ?
-             OR (source_name = ? AND source_external_id = ?)
-             ${item.githubRepo ? "OR github_repo = ?" : ""}
-          LIMIT 1`,
-    args: item.githubRepo
-      ? [normalizedUrl, item.sourceName, item.sourceExternalId, item.githubRepo]
-      : [normalizedUrl, item.sourceName, item.sourceExternalId],
-  });
+  const existingId = await findExistingToolId(
+    ctx,
+    normalizedUrl,
+    item.sourceName,
+    item.sourceExternalId,
+    item.githubRepo,
+  );
 
   const now = new Date().toISOString();
-  if (dup.rows.length > 0) {
-    const existingId = Number(dup.rows[0].id);
+  if (existingId !== null) {
     await ctx.client.execute({
       sql: `UPDATE tools
             SET github_stars = MAX(github_stars, ?),
                 license = COALESCE(?, license),
                 icon_url = COALESCE(icon_url, ?),
+                cover_url = COALESCE(cover_url, ?),
                 install_command = COALESCE(install_command, ?),
                 updated_at = ?
             WHERE id = ?`,
@@ -188,6 +221,7 @@ async function upsertIngestedTool(
         item.githubStars ?? 0,
         item.license ?? null,
         item.iconUrl ?? null,
+        item.coverUrl ?? null,
         item.installCommand ?? null,
         now,
         existingId,
@@ -221,14 +255,14 @@ async function upsertIngestedTool(
 
   await ctx.client.execute({
     sql: `INSERT OR IGNORE INTO tools (
-            slug, name, tagline, tagline_en, description, description_en, url, icon_url,
+            slug, name, tagline, tagline_en, description, description_en, url, icon_url, cover_url,
             category_id, resource_type, pricing, tags_json, platforms_json, capabilities_json,
             open_source, mcp_support, api_available, local_first, chinese_friendly,
             github_repo, github_stars, license, install_command, docs_url,
             status, featured, source_name, source_external_id, health_status,
             vec_local, created_at, updated_at
           ) VALUES (
-            ?, ?, ?, ?, ?, ?, ?, ?,
+            ?, ?, ?, ?, ?, ?, ?, ?, ?,
             ?, ?, ?, ?, ?, ?,
             ?, ?, ?, ?, ?,
             ?, ?, ?, ?, ?,
@@ -244,6 +278,7 @@ async function upsertIngestedTool(
       item.descriptionEn.slice(0, 1000),
       normalizedUrl,
       item.iconUrl ?? null,
+      item.coverUrl ?? null,
       categoryId,
       item.resourceType,
       item.pricing,
@@ -374,16 +409,20 @@ function syncGitHubEffect(
       }
     }
 
-    // 2. Discover trending AI repos across multiple topics
+    // 2. Discover trending AI repos across multiple topics with AI editorial curation & cover probing
     const topics = config.topics ?? ["mcp-server", "ai-agent", "coding-agent", "local-llm"];
-    const minStars = config.minStars ?? 1200;
-    const perTopic = config.discoverLimit ?? 4;
-    const autoApproveMinStars = config.autoApproveMinStars ?? 1500;
+    const minStars = config.minStars ?? 5000;
+    const perTopic = config.discoverLimit ?? 5;
+    const autoApproveMinStars = config.autoApproveMinStars ?? 10000;
+    let aiBudget = ctx.dialect === "d1" ? 4 : 8;
+    let coverBudget = ctx.dialect === "d1" ? 3 : 6;
+    let aiCuratedCount = 0;
+    let aiRejectedCount = 0;
 
     const searchResponses = yield* Effect.all(
       topics.map((topic) =>
         safeFetchEffect(
-          `https://api.github.com/search/repositories?q=topic:${encodeURIComponent(topic)}+stars:>${minStars}&sort=updated&order=desc&per_page=${perTopic}`,
+          `https://api.github.com/search/repositories?q=topic:${encodeURIComponent(topic)}+stars:>${minStars}+archived:false&sort=updated&order=desc&per_page=${perTopic}`,
           { headers, timeoutMs: 7000, maxBytes: 160 * 1024, retries: 1 },
         ).pipe(
           Effect.map((r) => ({ topic, res: r })),
@@ -405,6 +444,7 @@ function syncGitHubEffect(
             homepage?: string | null;
             description?: string | null;
             stargazers_count?: number;
+            archived?: boolean;
             license?: { spdx_id?: string } | null;
             topics?: string[];
           }>;
@@ -414,7 +454,17 @@ function syncGitHubEffect(
           fetched += 1;
           const stars = Number(repo.stargazers_count ?? 0);
           const desc = (repo.description || "").trim();
-          if (desc.length < 8) continue;
+          if (
+            isLowSignalGitHubRepo({
+              name: repo.name,
+              fullName: repo.full_name,
+              description: desc,
+              topics: repo.topics,
+              archived: repo.archived,
+            })
+          ) {
+            continue;
+          }
 
           const targetUrl = repo.homepage?.startsWith("http") ? repo.homepage : repo.html_url;
           const cls = classifyIngestedTool(
@@ -423,19 +473,64 @@ function syncGitHubEffect(
           const tags = Array.from(
             new Set([topic, "open-source", ...(repo.topics ?? []).slice(0, 4)]),
           );
-          const shouldApprove = Boolean(config.autoApprove) && stars >= autoApproveMinStars;
+
+          const existingId = yield* Effect.promise(() =>
+            findExistingToolId(ctx, targetUrl, "github-sync", String(repo.id), repo.full_name),
+          );
+
+          let aiDraft: AiCuratedResult | null = null;
+          if (existingId === null) {
+            if (aiBudget <= 0) {
+              // Defer remaining unseen candidates to the next scheduled sync tick so 100% are AI-curated
+              continue;
+            }
+            aiBudget -= 1;
+            aiDraft = yield* Effect.promise(() =>
+              curateCandidateWithAi({
+                sourceName: "github-sync",
+                name: repo.name,
+                url: targetUrl,
+                rawDescription: desc,
+                tags,
+                githubStars: stars,
+                suggestedCategorySlug: cls.categorySlug,
+                suggestedResourceType: cls.resourceType,
+              }),
+            );
+            if (shouldRejectByAi(aiDraft)) {
+              aiRejectedCount += 1;
+              continue;
+            }
+            if (aiDraft) aiCuratedCount += 1;
+          }
+
+          const aiPassedAutoBar = aiDraft ? aiDraft.isRealTool && aiDraft.qualityScore >= 78 : true;
+          const shouldApprove =
+            Boolean(config.autoApprove) && stars >= autoApproveMinStars && aiPassedAutoBar;
+
+          let coverUrl: string | null = null;
+          if (
+            existingId === null &&
+            shouldApprove &&
+            coverBudget > 0 &&
+            targetUrl !== repo.html_url
+          ) {
+            coverBudget -= 1;
+            coverUrl = yield* probeCoverImageEffect(targetUrl);
+          }
 
           const outcome = yield* Effect.promise(() =>
             upsertIngestedTool(ctx, catMap, {
               slug: makeSlug(`gh-${repo.name}-${repo.id}`),
-              name: repo.name,
-              tagline: desc,
-              taglineEn: desc,
-              description: desc,
-              descriptionEn: desc,
+              name: aiDraft?.name ?? repo.name,
+              tagline: aiDraft?.tagline ?? desc,
+              taglineEn: aiDraft?.taglineEn ?? desc,
+              description: aiDraft?.description ?? desc,
+              descriptionEn: aiDraft?.descriptionEn ?? desc,
               url: targetUrl,
-              categorySlug: cls.categorySlug,
-              resourceType: cls.resourceType,
+              coverUrl,
+              categorySlug: aiDraft?.categorySlug ?? cls.categorySlug,
+              resourceType: aiDraft?.resourceType ?? cls.resourceType,
               pricing: "open-source",
               tags,
               platforms: ["cli", "web"],
@@ -448,6 +543,7 @@ function syncGitHubEffect(
               mcpSupport: cls.mcpSupport,
               apiAvailable: true,
               localFirst: cls.localFirst,
+              chineseFriendly: aiDraft?.chineseFriendly ?? false,
               githubRepo: repo.full_name,
               githubStars: stars,
               license:
@@ -473,7 +569,7 @@ function syncGitHubEffect(
       added,
       updated,
       failed,
-      message: `GitHub: updated ${updated} entries, ingested ${added} new repos across ${topics.length} topics${
+      message: `GitHub: updated ${updated}, added ${added} (AI curated ${aiCuratedCount}, rejected ${aiRejectedCount})${
         rateLimited ? " (rate limit reached; set GITHUB_TOKEN for higher quota)" : ""
       }`,
     };
@@ -532,6 +628,7 @@ function syncMcpRegistryEffect(
     let added = 0;
     let updated = 0;
     let failed = 0;
+    let aiBudget = ctx.dialect === "d1" ? 2 : 4;
 
     for (const entry of parsed.servers ?? []) {
       const s = entry.server;
@@ -555,15 +652,36 @@ function syncMcpRegistryEffect(
         const installCommand = remoteUrl
           ? `claude mcp add --transport http ${makeSlug(shortId)} ${remoteUrl}`
           : null;
+        const extId = s.name ?? rawUrl;
+        const existingId = yield* Effect.promise(() =>
+          findExistingToolId(ctx, rawUrl, "mcp-registry", extId, ghRepo),
+        );
+
+        let aiDraft: AiCuratedResult | null = null;
+        if (existingId === null && aiBudget > 0) {
+          aiBudget -= 1;
+          aiDraft = yield* Effect.promise(() =>
+            curateCandidateWithAi({
+              sourceName: "mcp-registry",
+              name: displayName,
+              url: rawUrl,
+              rawDescription: desc,
+              tags: ["mcp", "official-registry"],
+              suggestedCategorySlug: "mcp-ecosystem",
+              suggestedResourceType: "mcp",
+            }),
+          );
+          if (shouldRejectByAi(aiDraft)) continue;
+        }
 
         const outcome = yield* Effect.promise(() =>
           upsertIngestedTool(ctx, catMap, {
             slug: makeSlug(`mcp-${s.name ?? displayName}`),
-            name: displayName,
-            tagline: desc,
-            taglineEn: desc,
-            description: desc,
-            descriptionEn: desc,
+            name: aiDraft?.name ?? displayName,
+            tagline: aiDraft?.tagline ?? desc,
+            taglineEn: aiDraft?.taglineEn ?? desc,
+            description: aiDraft?.description ?? desc,
+            descriptionEn: aiDraft?.descriptionEn ?? desc,
             url: rawUrl,
             iconUrl,
             categorySlug: "mcp-ecosystem",
@@ -644,18 +762,30 @@ function syncOpenRouterEffect(
       }>;
     };
 
-    const limit = config.limit ?? 10;
+    const limit = config.limit ?? 12;
+    const trustedOnly = config.trustedVendorsOnly !== false;
     const models = (parsed.data ?? [])
-      .filter((m) => m.id && m.name && !m.id.includes(":free") && !m.id.includes(":extended"))
+      .filter((m) => {
+        if (!m.id || !m.name || m.id.includes(":") || m.id.startsWith("~")) return false;
+        if (trustedOnly) return isTrustedOpenRouterVendor(m.id);
+        return true;
+      })
       .sort((a, b) => (b.created ?? 0) - (a.created ?? 0))
       .slice(0, limit);
 
     let added = 0;
     let updated = 0;
     let failed = 0;
+    let aiBudget = ctx.dialect === "d1" ? 4 : 8;
+    let aiCuratedCount = 0;
 
     for (const m of models) {
       try {
+        const modelUrl = `https://openrouter.ai/${m.id}`;
+        const existingId = yield* Effect.promise(() =>
+          findExistingToolId(ctx, modelUrl, "openrouter-models", m.id),
+        );
+
         const ctxLabel = m.context_length
           ? `${Math.round(m.context_length / 1000)}K ctx`
           : "LLM API";
@@ -673,21 +803,49 @@ function syncOpenRouterEffect(
           ]),
         );
 
-        const desc = (
+        const rawDesc = (
           m.description || `${m.name} (${ctxLabel}) hosted on OpenRouter unified API.`
         ).trim();
-        const tagline = `${m.name} · ${ctxLabel}${isOpen ? " · Open Weights" : ""}`;
+        const fallbackTagline = `${m.name} · ${ctxLabel}${isOpen ? " · Open Weights" : ""}`;
+        const trustedVendor = isTrustedOpenRouterVendor(m.id);
+
+        let aiDraft: AiCuratedResult | null = null;
+        if (existingId === null) {
+          if (aiBudget <= 0) {
+            // Defer remaining unseen models to the next 6-hour tick so 100% get AI Chinese copy
+            continue;
+          }
+          aiBudget -= 1;
+          aiDraft = yield* Effect.promise(() =>
+            curateCandidateWithAi({
+              sourceName: "openrouter-models",
+              name: m.name,
+              url: modelUrl,
+              rawDescription: rawDesc,
+              tags,
+              suggestedCategorySlug: "models-chat",
+              suggestedResourceType: "model",
+            }),
+          );
+          if (shouldRejectByAi(aiDraft)) {
+            continue;
+          }
+          if (aiDraft) aiCuratedCount += 1;
+        }
+
+        const aiPassedBar = aiDraft ? aiDraft.isRealTool && aiDraft.qualityScore >= 75 : true;
+        const shouldApprove = Boolean(config.autoApprove) && trustedVendor && aiPassedBar;
 
         const outcome = yield* Effect.promise(() =>
           upsertIngestedTool(ctx, catMap, {
             slug: makeSlug(`or-${m.id}`),
-            name: m.name.slice(0, 75),
-            tagline,
-            taglineEn: tagline,
-            description: desc,
-            descriptionEn: desc,
-            url: `https://openrouter.ai/${m.id}`,
-            categorySlug: "models-chat",
+            name: (aiDraft?.name ?? m.name).slice(0, 75),
+            tagline: aiDraft?.tagline ?? fallbackTagline,
+            taglineEn: aiDraft?.taglineEn ?? fallbackTagline,
+            description: aiDraft?.description ?? rawDesc,
+            descriptionEn: aiDraft?.descriptionEn ?? rawDesc,
+            url: modelUrl,
+            categorySlug: aiDraft?.categorySlug ?? "models-chat",
             resourceType: "model",
             pricing: resolveModelPricing(isFree, isOpen),
             tags,
@@ -697,8 +855,10 @@ function syncOpenRouterEffect(
             mcpSupport: false,
             apiAvailable: true,
             localFirst: isOpen,
-            chineseFriendly: /qwen|deepseek|kimi|glm|moonshot|minimax|zhipu/i.test(m.name),
-            status: config.autoApprove ? "approved" : "pending",
+            chineseFriendly:
+              aiDraft?.chineseFriendly ||
+              /qwen|deepseek|kimi|glm|moonshot|minimax|zhipu|tencent|hunyuan/i.test(m.name),
+            status: shouldApprove ? "approved" : "pending",
             sourceName: "openrouter-models",
             sourceExternalId: m.id,
           }),
@@ -715,7 +875,7 @@ function syncOpenRouterEffect(
       added,
       updated,
       failed,
-      message: `OpenRouter: synced ${models.length} latest models (added ${added}, updated ${updated})`,
+      message: `OpenRouter: synced ${models.length} flagship models (added ${added}, updated ${updated}, AI curated ${aiCuratedCount})`,
     };
   });
 }
@@ -773,11 +933,24 @@ function syncHuggingFaceEffect(
 
         for (const m of models) {
           fetched += 1;
+          // Skip raw community quantizations (GGUF/AWQ/GPTQ/EXL2/MLX) that clutter a tool directory
+          if (isQuantizedOrNoisyHfModel(m.id)) {
+            continue;
+          }
           const score = Number(m.trendingScore ?? 0);
           const pipeline = m.pipeline_tag ?? "text-generation";
           const licenseTag = (m.tags ?? []).find((t) => t.startsWith("license:"));
           const license = licenseTag ? licenseTag.slice("license:".length).toUpperCase() : null;
-          const cls = classifyIngestedTool(`${m.id} ${pipeline} ${(m.tags ?? []).join(" ")}`);
+          const cleanTags = (m.tags ?? []).filter((t) => !t.startsWith("arxiv:"));
+          const isGeneralLlm = pipeline === "text-generation" || pipeline === "image-text-to-text";
+          const cls = isGeneralLlm
+            ? {
+                categorySlug: "models-chat",
+                resourceType: "model" as ResourceType,
+                mcpSupport: false,
+                localFirst: true,
+              }
+            : classifyIngestedTool(`${m.id} ${pipeline} ${cleanTags.join(" ")}`);
           const shortName = m.id.split("/").pop() || m.id;
           const desc = `Trending open-weights model on Hugging Face (${m.id}) · ${pipeline} · ${(m.likes ?? 0).toLocaleString()} likes.`;
 
@@ -917,6 +1090,7 @@ function syncHnShowAiEffect(
     let added = 0;
     let updated = 0;
     let failed = 0;
+    let aiBudget = ctx.dialect === "d1" ? 2 : 4;
 
     const aiSignalRe =
       /\b(ai|llm|llms|gpt|claude|gemini|deepseek|qwen|agent|agents|mcp|model|models|rag|inference|diffusion|embedding|vector|copilot|ollama|neural|whisper|tts)\b/i;
@@ -940,17 +1114,38 @@ function syncHnShowAiEffect(
         const cls = classifyIngestedTool(cleanTitle);
         const desc = `${cleanTitle} (Featured on Show HN with ${hit.points ?? minPoints} points).`;
 
+        const existingId = yield* Effect.promise(() =>
+          findExistingToolId(ctx, hitUrl, "hn-show-ai", hit.objectID, ghRepo),
+        );
+
+        let aiDraft: AiCuratedResult | null = null;
+        if (existingId === null && aiBudget > 0) {
+          aiBudget -= 1;
+          aiDraft = yield* Effect.promise(() =>
+            curateCandidateWithAi({
+              sourceName: "hn-show-ai",
+              name: shortName,
+              url: hitUrl,
+              rawDescription: desc,
+              tags: ["show-hn", "new-launch"],
+              suggestedCategorySlug: cls.categorySlug,
+              suggestedResourceType: cls.resourceType,
+            }),
+          );
+          if (shouldRejectByAi(aiDraft)) continue;
+        }
+
         const outcome = yield* Effect.promise(() =>
           upsertIngestedTool(ctx, catMap, {
             slug: makeSlug(`hn-${shortName}-${hit.objectID}`),
-            name: shortName,
-            tagline: cleanTitle.slice(0, 150),
-            taglineEn: cleanTitle.slice(0, 150),
-            description: desc,
-            descriptionEn: desc,
+            name: aiDraft?.name ?? shortName,
+            tagline: aiDraft?.tagline ?? cleanTitle.slice(0, 150),
+            taglineEn: aiDraft?.taglineEn ?? cleanTitle.slice(0, 150),
+            description: aiDraft?.description ?? desc,
+            descriptionEn: aiDraft?.descriptionEn ?? desc,
             url: hitUrl,
-            categorySlug: cls.categorySlug,
-            resourceType: cls.resourceType,
+            categorySlug: aiDraft?.categorySlug ?? cls.categorySlug,
+            resourceType: aiDraft?.resourceType ?? cls.resourceType,
             pricing: ghRepo ? "open-source" : "freemium",
             tags: Array.from(
               new Set(["show-hn", "new-launch", ...(ghRepo ? ["open-source"] : [])]),
@@ -1005,7 +1200,7 @@ function runHealthChecksEffect(
     const rowsRes = yield* Effect.tryPromise({
       try: () =>
         ctx.client.execute({
-          sql: `SELECT id, url, llms_txt_url
+          sql: `SELECT id, url, llms_txt_url, health_status, source_name, featured
                 FROM tools
                 WHERE status = 'approved'
                 ORDER BY COALESCE(last_checked_at, '') ASC
@@ -1025,6 +1220,9 @@ function runHealthChecksEffect(
           const id = Number(row.id);
           const url = String(row.url);
           const existingLlms = row.llms_txt_url ? String(row.llms_txt_url) : null;
+          const prevHealth = String(row.health_status ?? "unknown");
+          const sourceName = String(row.source_name ?? "curated");
+          const isFeatured = Boolean(Number(row.featured ?? 0));
 
           const probe = yield* safeFetchEffect(url, {
             method: "HEAD",
@@ -1070,16 +1268,20 @@ function runHealthChecksEffect(
                 args: [healthStatus, r.status, r.latencyMs, llmsUrl, now, id],
               }),
             );
-            return { healthy: true };
+            return { healthy: true, demoted: false };
           }
 
+          // Auto-demote non-curated, non-featured sites after 2 consecutive failed health checks
+          const shouldDemote = prevHealth === "down" && sourceName !== "curated" && !isFeatured;
           yield* Effect.promise(() =>
             ctx.client.execute({
-              sql: "UPDATE tools SET health_status = 'down', last_checked_at = ? WHERE id = ?",
+              sql: shouldDemote
+                ? "UPDATE tools SET status = 'pending', health_status = 'down', last_checked_at = ? WHERE id = ?"
+                : "UPDATE tools SET health_status = 'down', last_checked_at = ? WHERE id = ?",
               args: [now, id],
             }),
           );
-          return { healthy: false };
+          return { healthy: false, demoted: shouldDemote };
         }),
       ),
       { concurrency },
@@ -1087,13 +1289,16 @@ function runHealthChecksEffect(
 
     const updated = results.filter((r) => r.healthy).length;
     const failed = results.length - updated;
+    const demoted = results.filter((r) => r.demoted).length;
 
     return {
       fetched: results.length,
       added: 0,
       updated,
       failed,
-      message: `Checked ${results.length} sites: ${updated} reachable, ${failed} unreachable`,
+      message: `Checked ${results.length} sites: ${updated} reachable, ${failed} unreachable${
+        demoted > 0 ? `, auto-demoted ${demoted} dead entries` : ""
+      }`,
     };
   });
 }

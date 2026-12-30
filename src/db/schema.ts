@@ -40,6 +40,7 @@ export const tools = sqliteTable(
     descriptionEn: text("description_en").notNull().default(""),
     url: text("url").notNull().unique(),
     iconUrl: text("icon_url"),
+    coverUrl: text("cover_url"),
     categoryId: integer("category_id")
       .notNull()
       .references(() => categories.id, { onDelete: "restrict" }),

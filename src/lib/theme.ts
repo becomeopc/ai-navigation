@@ -8,7 +8,7 @@ export const LOCALE_COOKIE = "ai_nav_locale";
 export const LOCALE_EVENT = "ai-nav:locale-change";
 
 export const THEME_COLORS: Record<ResolvedTheme, string> = {
-  light: "#f8f8fa",
+  light: "#f2f1ed",
   dark: "#08090c",
 };
 

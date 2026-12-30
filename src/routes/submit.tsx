@@ -1,11 +1,4 @@
-import {
-  CheckCircle,
-  FileCode,
-  GithubLogo,
-  Globe,
-  MagicWand,
-  Sparkle,
-} from "@phosphor-icons/react";
+import { CheckCircle, FileCode, GithubLogo, Globe, MagicWand } from "@phosphor-icons/react";
 import { useMutation } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useState } from "react";
@@ -155,6 +148,7 @@ function SubmitPage() {
     descriptionEn: descriptionEn || "",
     url: url.startsWith("http") ? url : "https://example.com",
     iconUrl,
+    coverUrl: null,
     categoryId: activeCategory?.id ?? 1,
     categorySlug,
     categoryName: activeCategory?.name ?? categorySlug,
@@ -228,11 +222,6 @@ function SubmitPage() {
 
   return (
     <div className="relative">
-      <div
-        aria-hidden="true"
-        className="masthead-grid pointer-events-none absolute inset-x-0 top-0 h-52"
-      />
-
       <div className="container-app relative max-w-[1120px] py-8 space-y-7">
         {/* Header */}
         <header className="space-y-1.5">
@@ -242,16 +231,11 @@ function SubmitPage() {
           <p className="text-sm text-muted-foreground max-w-2xl">{t.submit.subtitle}</p>
         </header>
 
-        {/* Step 1: Prominent Smart URL Enricher Studio Banner */}
-        <section className="rounded-2xl bg-surface p-5 sm:p-6 shadow-[var(--elevation-sm)] space-y-4">
-          <div className="flex items-start gap-3">
-            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-brand-border bg-brand-soft font-mono text-xs font-semibold text-brand-signal">
-              01
-            </span>
-            <div className="space-y-0.5">
-              <h2 className="text-[15px] font-semibold text-foreground">{t.submit.step1Title}</h2>
-              <p className="text-xs text-muted-foreground">{t.submit.step1Desc}</p>
-            </div>
+        {/* Step 1: URL Enricher */}
+        <section className="editorial-frame rounded-lg p-5 sm:p-6 space-y-4">
+          <div className="space-y-0.5">
+            <h2 className="text-[15px] font-semibold text-foreground">{t.submit.step1Title}</h2>
+            <p className="text-xs text-muted-foreground">{t.submit.step1Desc}</p>
           </div>
 
           <div className="flex flex-col gap-2.5 sm:flex-row">
@@ -265,16 +249,16 @@ function SubmitPage() {
                 value={url}
                 onChange={(e) => setUrl(e.target.value)}
                 placeholder={t.submit.urlPlaceholder}
-                className="h-10 w-full rounded-xl border border-border bg-field pl-10 pr-3.5 text-sm text-foreground placeholder:text-subtle-foreground shadow-xs focus:border-brand-signal focus:outline-none"
+                className="h-10 w-full rounded-lg border border-border bg-field pl-10 pr-3.5 text-sm text-foreground placeholder:text-subtle-foreground focus:border-border-strong focus:outline-none"
               />
             </div>
             <Button
               type="button"
-              variant="brand"
+              variant="primary"
               size="lg"
               disabled={!url.startsWith("http") || enrichMutation.isPending}
               onClick={() => enrichMutation.mutate(url)}
-              className="shrink-0 rounded-xl"
+              className="shrink-0"
             >
               <MagicWand className="h-4 w-4" weight="duotone" />
               {enrichMutation.isPending ? t.submit.enrichingButton : t.submit.enrichButton}
@@ -287,7 +271,7 @@ function SubmitPage() {
 
           {enrichedMeta && (
             <div className="flex flex-wrap items-center gap-2 rounded-xl border border-success-border/70 bg-success-soft/60 px-3.5 py-2.5 text-xs text-foreground">
-              <Sparkle className="h-4 w-4 text-success shrink-0" weight="duotone" />
+              <CheckCircle className="h-4 w-4 text-success shrink-0" weight="fill" />
               <span className="font-medium">{t.submit.enrichedBanner}</span>
               {enrichedMeta.githubRepo && (
                 <Badge tone="neutral">
@@ -318,12 +302,9 @@ function SubmitPage() {
               e.preventDefault();
               submitMutation.mutate();
             }}
-            className="rounded-2xl bg-surface p-5 sm:p-6 shadow-[var(--elevation-sm)] space-y-5"
+            className="editorial-frame rounded-lg p-5 sm:p-6 space-y-5"
           >
-            <div className="flex items-center gap-3 border-b border-border-subtle pb-4">
-              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-border bg-shell font-mono text-xs font-semibold text-foreground-secondary">
-                02
-              </span>
+            <div className="border-b border-border-subtle pb-4">
               <h2 className="text-[15px] font-semibold text-foreground">{t.submit.step2Title}</h2>
             </div>
 

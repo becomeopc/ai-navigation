@@ -7,6 +7,8 @@ function hostEnv(name: string): string {
 }
 
 const OPTIONAL_SECRET_NAMES = [
+  "BECOMEOPC_CLIENT_SECRET",
+  "ADMIN_PASSWORD",
   "ADMIN_API_TOKEN",
   "ANTHROPIC_API_KEY",
   "OPENAI_API_KEY",
@@ -58,7 +60,9 @@ export default defineConfig({
         hostEnv("CF_AI_MODEL") || "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
       ),
       PUBLIC_ORIGIN: bindings.text(hostEnv("PUBLIC_ORIGIN") || "https://ainav.becomeopc.com"),
-      ADMIN_PASSWORD: bindings.secret(),
+      BECOMEOPC_ISSUER: bindings.text(hostEnv("BECOMEOPC_ISSUER") || "https://becomeopc.com/auth"),
+      BECOMEOPC_CLIENT_ID: bindings.text(hostEnv("BECOMEOPC_CLIENT_ID") || "ai-navigation"),
+      ADMIN_EMAILS: bindings.text(hostEnv("ADMIN_EMAILS")),
       JWT_SECRET: bindings.secret(),
       OPENAI_BASE_URL: bindings.text(hostEnv("OPENAI_BASE_URL")),
       OPENAI_MODEL: bindings.text(hostEnv("OPENAI_MODEL")),

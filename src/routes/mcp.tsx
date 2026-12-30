@@ -201,11 +201,6 @@ function McpHubPage() {
 
   return (
     <div className="relative">
-      <div
-        aria-hidden="true"
-        className="masthead-grid pointer-events-none absolute inset-x-0 top-0 h-56"
-      />
-
       <div className="container-app relative max-w-[1080px] py-8 space-y-9">
         {/* Studio Header */}
         <header className="space-y-4">
@@ -225,7 +220,7 @@ function McpHubPage() {
           </div>
 
           {/* Sleek Dark Endpoint Command Bar */}
-          <div className="overflow-hidden rounded-2xl border border-code-border bg-code text-code-foreground shadow-sm">
+          <div className="overflow-hidden rounded-lg border border-code-border bg-code text-code-foreground">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-code-border px-4 py-2 text-[11px] font-mono text-code-muted">
               <span className="inline-flex items-center gap-1.5">
                 <PlugsConnected className="h-3.5 w-3.5 text-sky-400" weight="duotone" />

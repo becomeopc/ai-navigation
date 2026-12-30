@@ -57,6 +57,7 @@ export interface ToolDTO {
   descriptionEn: string;
   url: string;
   iconUrl: string | null;
+  coverUrl: string | null;
   categoryId: number;
   categorySlug: string;
   categoryName: string;

@@ -47,6 +47,7 @@ function mapToolRow(row: Record<string, unknown>): ToolDTO {
     descriptionEn: String(row.description_en ?? ""),
     url: String(row.url),
     iconUrl: row.icon_url ? String(row.icon_url) : null,
+    coverUrl: row.cover_url ? String(row.cover_url) : null,
     categoryId: Number(row.category_id),
     categorySlug: String(row.category_slug ?? ""),
     categoryName: String(row.category_name ?? ""),
@@ -86,7 +87,7 @@ function mapToolRow(row: Record<string, unknown>): ToolDTO {
 
 const TOOL_SELECT_COLUMNS = `
   t.id, t.slug, t.name, t.tagline, t.tagline_en, t.description, t.description_en,
-  t.url, t.icon_url, t.category_id, c.slug AS category_slug, c.name AS category_name,
+  t.url, t.icon_url, t.cover_url, t.category_id, c.slug AS category_slug, c.name AS category_name,
   c.name_en AS category_name_en, t.resource_type, t.pricing, t.tags_json,
   t.platforms_json, t.capabilities_json, t.open_source, t.mcp_support,
   t.api_available, t.local_first, t.chinese_friendly, t.github_repo, t.github_stars,
@@ -274,24 +275,30 @@ export async function searchTools(
 
   // 2. Bilingual CJK substring boost using INSTR (avoids Cloudflare D1's 50-byte LIKE limit & wildcards)
   const needle = query.toLowerCase().slice(0, 120);
-  const substrCondition = `(
-            INSTR(LOWER(t.name), ?) > 0 OR
-            INSTR(LOWER(t.tagline), ?) > 0 OR
-            INSTR(LOWER(t.tagline_en), ?) > 0 OR
-            INSTR(LOWER(t.description), ?) > 0 OR
-            INSTR(LOWER(t.tags_json), ?) > 0 OR
-            INSTR(LOWER(c.name), ?) > 0 OR
-            INSTR(LOWER(c.name_en), ?) > 0
-          )`;
+  const queryTerms = Array.from(
+    new Set(
+      needle
+        .split(/\s+/)
+        .map((term) => term.trim())
+        .filter((term) => term.length >= 2),
+    ),
+  ).slice(0, 6);
+  const effectiveTerms = queryTerms.length > 0 ? queryTerms : [needle];
+  const haystackExpr =
+    "LOWER(t.name || ' ' || t.tagline || ' ' || t.tagline_en || ' ' || t.description || ' ' || t.tags_json || ' ' || c.name || ' ' || c.name_en)";
+  const termScoreExpr = effectiveTerms
+    .map(() => `(CASE WHEN INSTR(${haystackExpr}, ?) > 0 THEN 1 ELSE 0 END)`)
+    .join(" + ");
+  const termAnyExpr = effectiveTerms.map(() => `INSTR(${haystackExpr}, ?) > 0`).join(" OR ");
   try {
     const substrRes = await client.execute({
-      sql: `SELECT t.id
+      sql: `SELECT t.id, (${termScoreExpr}) AS term_hits
             FROM tools t
             JOIN categories c ON c.id = t.category_id
-            ${whereWith(where.sql, substrCondition)}
-            ORDER BY t.featured DESC, t.visits DESC
+            ${whereWith(where.sql, `(${termAnyExpr})`)}
+            ORDER BY term_hits DESC, t.featured DESC, t.visits DESC
             LIMIT 60`,
-      args: [...where.args, needle, needle, needle, needle, needle, needle, needle],
+      args: [...effectiveTerms, ...where.args, ...effectiveTerms],
     });
     substrRes.rows.forEach((row, idx) => {
       const id = Number(row.id);
@@ -378,9 +385,35 @@ export async function searchTools(
     }
   }
 
-  // 4. Reciprocal Rank Fusion (RRF, k = 60) with exact lexical bonus
+  // 4. Reciprocal Rank Fusion (RRF, k = 60) with name-authority lexical bonus
   const RRF_K = 60;
-  const candidateIds = new Set<number>([...ftsRanks.keys(), ...vecRanks.keys()]);
+  const candidateIds = Array.from(new Set<number>([...ftsRanks.keys(), ...vecRanks.keys()]));
+  const nameBonusById = new Map<number, number>();
+  if (candidateIds.length > 0) {
+    const idPlaceholders = candidateIds.map(() => "?").join(", ");
+    try {
+      const nameRows = await client.execute({
+        sql: `SELECT id, LOWER(name) AS lname, LOWER(slug) AS lslug FROM tools WHERE id IN (${idPlaceholders})`,
+        args: candidateIds,
+      });
+      for (const row of nameRows.rows) {
+        const id = Number(row.id);
+        const lname = String(row.lname ?? "").trim();
+        const lslug = String(row.lslug ?? "").trim();
+        if (!lname) continue;
+        if (lname === needle || lslug === needle) {
+          nameBonusById.set(id, 0.03);
+        } else if (lname.length >= 3 && needle.includes(lname)) {
+          nameBonusById.set(id, 0.024);
+        } else if (needle.length >= 2 && lname.includes(needle)) {
+          nameBonusById.set(id, 0.014);
+        }
+      }
+    } catch {
+      // Non-fatal: continue with pure RRF scores
+    }
+  }
+
   const scored: Array<{ id: number; score: number; mode: "hybrid" | "fts" | "vector" }> = [];
 
   for (const id of candidateIds) {
@@ -389,7 +422,8 @@ export async function searchTools(
     const ftsScore = ftsRank ? 1.35 / (RRF_K + ftsRank) : 0;
     const vecScore = vecRank ? 1.0 / (RRF_K + vecRank) : 0;
     const proximityBonus = vecDistances.has(id) ? (1 - (vecDistances.get(id) ?? 1)) * 0.008 : 0;
-    const score = ftsScore + vecScore + proximityBonus;
+    const nameBonus = nameBonusById.get(id) ?? 0;
+    const score = ftsScore + vecScore + proximityBonus + nameBonus;
 
     const mode = resolveMatchMode(Boolean(ftsRank), Boolean(vecRank));
     scored.push({ id, score, mode });
@@ -570,6 +604,23 @@ export async function getRelatedTools(
           ORDER BY t.visits DESC
           LIMIT ?`,
     args: [tool.id, tool.categoryId, limit],
+  });
+  return res.rows.map((r) => mapToolRow(r as Record<string, unknown>));
+}
+
+export async function getFeaturedCoverTools(
+  limit = 9,
+  overrideCtx?: DbContext,
+): Promise<ToolDTO[]> {
+  const ctx = await resolveCtx(overrideCtx);
+  const res = await ctx.client.execute({
+    sql: `SELECT ${TOOL_SELECT_COLUMNS}
+          FROM tools t
+          JOIN categories c ON c.id = t.category_id
+          WHERE t.status = 'approved' AND t.cover_url IS NOT NULL AND t.cover_url != ''
+          ORDER BY t.featured DESC, t.visits DESC, t.github_stars DESC
+          LIMIT ?`,
+    args: [limit],
   });
   return res.rows.map((r) => mapToolRow(r as Record<string, unknown>));
 }

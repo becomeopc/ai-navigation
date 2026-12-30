@@ -1,8 +1,8 @@
-import { ArrowUpRight, Check, Copy, Eye, Heart, Star, TerminalWindow } from "@phosphor-icons/react";
+import { ArrowUpRight, Heart, Star } from "@phosphor-icons/react";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
-import { Badge } from "~/components/ui/badge";
 import { useI18n } from "~/i18n/context";
+import { localize } from "~/i18n/messages";
 import { cn } from "~/lib/cn";
 import type { HealthStatus, ToolDTO } from "~/lib/types";
 import { ToolIcon } from "./ToolIcon";
@@ -97,227 +97,146 @@ function useLikeAction(tool: ToolDTO) {
   return { likes, liked, pending, onLike };
 }
 
+function buildMetaTokens(
+  tool: ToolDTO,
+  mcpLabel: string,
+  ossLabel: string,
+  localLabel: string,
+): string[] {
+  const parts: string[] = [];
+  if (tool.mcpSupport) parts.push(mcpLabel);
+  if (tool.openSource) parts.push(ossLabel);
+  if (tool.localFirst && parts.length < 2) parts.push(localLabel);
+  return parts;
+}
+
 /**
- * Editorial Spotlight Card — showcased at top of Explore index to break uniform
- * grid monotony and highlight curated tools with editorial notes and CLI commands.
+ * Featured Visual Showcase Card — Curated.design × Raycast Store discipline:
+ * crisp 16:10 real product preview framed by a sharp hairline + quiet metadata strip.
  */
-export function SpotlightCard({ tool }: { tool: ToolDTO }) {
-  const { locale, t } = useI18n();
-  const [copied, setCopied] = useState(false);
-
-  const tagline = locale === "en" ? tool.taglineEn || tool.tagline : tool.tagline;
-  const categoryName = locale === "en" ? tool.categoryNameEn : tool.categoryName;
-  const host = getDisplayHost(tool.url);
-  const healthLabel = t.explore[tool.healthStatus];
-
-  const spotlightCommand = tool.installCommand || `mcp://get_tool/${tool.slug}`;
-
-  const copyCommand = async (e: React.MouseEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    try {
-      await navigator.clipboard.writeText(spotlightCommand);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1600);
-    } catch {
-      // ignore clipboard errors
-    }
-  };
+export function SpotlightCard({ tool }: { tool: ToolDTO; index?: number }) {
+  const { locale } = useI18n();
+  const tagline = localize(locale, tool.tagline, tool.taglineEn);
+  const categoryName = localize(locale, tool.categoryName, tool.categoryNameEn);
 
   return (
-    <article className="card-tactile group relative flex flex-col justify-between rounded-2xl p-5">
-      <div className="space-y-3.5">
-        <div className="flex items-start justify-between gap-3">
-          <Link
-            to="/tool/$slug"
-            params={{ slug: tool.slug }}
-            className="flex min-w-0 flex-1 items-center gap-3.5"
-          >
-            <ToolIcon name={tool.name} url={tool.url} iconUrl={tool.iconUrl} size="lg" />
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-2">
-                <h3 className="truncate text-[15px] font-semibold tracking-tight text-foreground group-hover:text-brand-signal transition-colors">
-                  {tool.name}
-                </h3>
-                <HealthDot status={tool.healthStatus} label={healthLabel} />
-              </div>
-              <div className="mt-0.5 flex items-center gap-1.5 text-[11.5px] text-subtle-foreground">
-                <span className="truncate">{categoryName}</span>
-                {host && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="truncate font-mono text-[11px]">{host}</span>
-                  </>
-                )}
-              </div>
-            </div>
-          </Link>
-
-          <a
-            href={tool.url}
-            target="_blank"
-            rel="noopener noreferrer"
-            onClick={() => recordVisitBeacon(tool.id)}
-            aria-label={`${t.explore.visit} ${tool.name}`}
-            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border-subtle bg-background/60 text-subtle-foreground transition-all duration-150 hover:border-border-strong hover:bg-surface hover:text-foreground"
-          >
-            <ArrowUpRight className="h-4 w-4 transition-transform duration-150 group-hover:translate-x-[1px] group-hover:-translate-y-[1px]" />
-          </a>
-        </div>
-
-        <Link to="/tool/$slug" params={{ slug: tool.slug }} className="block space-y-2">
-          <p className="line-clamp-2 text-[13px] leading-[1.6] text-foreground-secondary">
-            {tagline}
-          </p>
-          {tool.editorialNote && locale === "zh" && (
-            <p className="line-clamp-1 text-[12px] font-medium text-brand-signal">
-              “{tool.editorialNote}”
-            </p>
-          )}
-        </Link>
+    <Link
+      to="/tool/$slug"
+      params={{ slug: tool.slug }}
+      className="card-tactile group flex shrink-0 snap-start flex-col overflow-hidden rounded-lg w-[84vw] max-w-[360px] sm:w-[356px] lg:w-[calc((100%-32px)/3)] lg:max-w-none"
+    >
+      <div className="relative aspect-[16/10] w-full overflow-hidden border-b border-border-subtle bg-shell">
+        {tool.coverUrl ? (
+          <img
+            src={tool.coverUrl}
+            alt={tool.name}
+            loading="eager"
+            decoding="async"
+            className="h-full w-full object-cover object-top transition-transform duration-300 ease-out group-hover:scale-[1.018]"
+          />
+        ) : (
+          <div className="flex h-full w-full items-center justify-center bg-shell">
+            <ToolIcon
+              name={tool.name}
+              url={tool.url}
+              iconUrl={tool.iconUrl}
+              categorySlug={tool.categorySlug}
+              size="xl"
+            />
+          </div>
+        )}
       </div>
 
-      <div className="mt-4 space-y-3">
-        <button
-          type="button"
-          onClick={copyCommand}
-          title={spotlightCommand}
-          className="flex w-full items-center justify-between gap-2 rounded-lg border border-code-border bg-code px-3 py-1.5 text-left font-mono text-[11px] text-code-foreground transition-opacity hover:opacity-92 cursor-pointer"
-        >
-          <span className="flex min-w-0 items-center gap-1.5">
-            <TerminalWindow className="h-3.5 w-3.5 shrink-0 text-code-muted" />
-            <span className="truncate">{spotlightCommand}</span>
-          </span>
-          {copied ? (
-            <Check className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
-          ) : (
-            <Copy className="h-3.5 w-3.5 shrink-0 text-code-muted" />
-          )}
-        </button>
-
-        <div className="flex items-center justify-between gap-2 pt-0.5">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {tool.mcpSupport && <Badge tone="brand">{t.common.mcp}</Badge>}
-            {tool.openSource && <Badge tone="success">{t.common.openSource}</Badge>}
-            {tool.localFirst && <Badge tone="neutral">{t.common.local}</Badge>}
-          </div>
-
-          <div className="flex items-center gap-2.5 text-[11.5px] text-subtle-foreground font-mono num">
-            {tool.githubStars > 0 && (
-              <span className="inline-flex items-center gap-1">
-                <Star className="h-3.5 w-3.5 text-warning" weight="fill" />
+      <div className="flex flex-1 items-start gap-3 p-4">
+        <ToolIcon
+          name={tool.name}
+          url={tool.url}
+          iconUrl={tool.iconUrl}
+          categorySlug={tool.categorySlug}
+          size="md"
+        />
+        <div className="min-w-0 flex-1 space-y-1">
+          <div className="flex items-baseline justify-between gap-2">
+            <h3 className="truncate text-[14px] font-semibold tracking-[-0.015em] text-foreground transition-colors group-hover:text-brand-signal">
+              {tool.name}
+            </h3>
+            {tool.githubStars > 0 ? (
+              <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[11px] text-subtle-foreground num">
+                <Star className="h-3 w-3 text-subtle-foreground" weight="fill" />
                 {formatCompactNumber(tool.githubStars)}
               </span>
+            ) : (
+              <span className="shrink-0 text-[11px] text-subtle-foreground">{categoryName}</span>
             )}
-            <span className="inline-flex items-center gap-1">
-              <Heart className="h-3.5 w-3.5" />
-              {tool.likes}
-            </span>
           </div>
+          <p className="line-clamp-2 text-[12.5px] leading-[1.58] text-muted-foreground text-pretty">
+            {tagline}
+          </p>
         </div>
       </div>
-    </article>
+    </Link>
   );
 }
 
 /**
- * Primary Directory Card — Raycast Store / Linear Integrations inspired:
- * clean 2-zone tactile surface, zero internal divider clutter, zero redundant
- * "Details" text link, clearly icon-labeled telemetry, and hover-elevated launch.
+ * Precision Directory Card — Linear Integrations × Raycast Store anatomy:
+ * compact horizontal identity header (no wasted icon whitespace, no pill clutter),
+ * crisp 2-line summary, whisper-quiet footer metadata.
  */
 export function ToolCard({ tool }: { tool: ToolDTO }) {
   const { locale, t } = useI18n();
-  const { likes, liked, pending, onLike } = useLikeAction(tool);
-
-  const tagline = locale === "en" ? tool.taglineEn || tool.tagline : tool.tagline;
-  const categoryName = locale === "en" ? tool.categoryNameEn : tool.categoryName;
+  const tagline = localize(locale, tool.tagline, tool.taglineEn);
+  const categoryName = localize(locale, tool.categoryName, tool.categoryNameEn);
   const host = getDisplayHost(tool.url);
-  const healthLabel = t.explore[tool.healthStatus];
+  const metaTokens = buildMetaTokens(tool, t.common.mcp, t.common.openSource, t.common.local);
 
   return (
-    <article className="card-tactile group relative flex flex-col justify-between rounded-xl p-4">
-      <div className="space-y-3">
-        <div className="flex items-start justify-between gap-2.5">
-          <Link
-            to="/tool/$slug"
-            params={{ slug: tool.slug }}
-            className="flex min-w-0 flex-1 items-center gap-3"
-          >
-            <ToolIcon name={tool.name} url={tool.url} iconUrl={tool.iconUrl} />
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1.5">
-                <h3 className="truncate text-[14px] font-semibold tracking-tight text-foreground group-hover:text-brand-signal transition-colors">
-                  {tool.name}
-                </h3>
-                <HealthDot status={tool.healthStatus} label={healthLabel} />
-              </div>
-              <p className="truncate text-[11.5px] text-subtle-foreground">
-                <span>{categoryName}</span>
-                {host && (
-                  <span className="ml-1.5 font-mono text-[10.5px] opacity-80">· {host}</span>
-                )}
-              </p>
-            </div>
-          </Link>
+    <article className="card-tactile group relative flex flex-col justify-between rounded-lg p-4 gap-3.5">
+      <Link to="/tool/$slug" params={{ slug: tool.slug }} className="flex flex-col gap-3 flex-1">
+        <div className="flex items-center gap-3 min-w-0">
+          <ToolIcon
+            name={tool.name}
+            url={tool.url}
+            iconUrl={tool.iconUrl}
+            categorySlug={tool.categorySlug}
+            size="md"
+          />
+          <div className="min-w-0 flex-1">
+            <h3 className="truncate text-[14px] font-semibold tracking-[-0.015em] text-foreground transition-colors group-hover:text-brand-signal">
+              {tool.name}
+            </h3>
+            <p className="truncate text-[11.5px] text-subtle-foreground">{categoryName}</p>
+          </div>
+        </div>
 
+        <p className="line-clamp-2 text-[13px] leading-[1.58] text-muted-foreground text-pretty">
+          {tagline}
+        </p>
+      </Link>
+
+      <div className="flex items-center justify-between gap-2 border-t border-border-subtle pt-2.5 text-[11.5px] text-subtle-foreground">
+        <span className="truncate">{metaTokens.length > 0 ? metaTokens.join(" · ") : host}</span>
+
+        <div className="flex items-center gap-2 shrink-0">
+          {tool.githubStars > 0 && (
+            <span
+              className="inline-flex items-center gap-1 font-mono text-[11px] text-subtle-foreground num"
+              title={t.tool.starsLabel}
+            >
+              <Star className="h-3 w-3" weight="fill" />
+              {formatCompactNumber(tool.githubStars)}
+            </span>
+          )}
           <a
             href={tool.url}
             target="_blank"
             rel="noopener noreferrer"
             onClick={() => recordVisitBeacon(tool.id)}
             aria-label={`${t.explore.visit} ${tool.name}`}
-            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-subtle-foreground opacity-70 transition-all duration-150 group-hover:opacity-100 hover:bg-hover hover:text-foreground"
+            className="inline-flex h-6 w-6 items-center justify-center rounded text-subtle-foreground opacity-65 transition-all hover:bg-hover hover:text-foreground hover:opacity-100"
           >
-            <ArrowUpRight className="h-4 w-4 transition-transform duration-150 group-hover:translate-x-[1px] group-hover:-translate-y-[1px]" />
+            <ArrowUpRight className="h-3.5 w-3.5 transition-transform duration-150 group-hover:translate-x-[1px] group-hover:-translate-y-[1px]" />
           </a>
-        </div>
-
-        <Link to="/tool/$slug" params={{ slug: tool.slug }} className="block">
-          <p className="line-clamp-2 text-[13px] leading-[1.6] text-foreground-secondary">
-            {tagline}
-          </p>
-        </Link>
-      </div>
-
-      {/* Bottom metadata row — clean proximity grouping, no harsh horizontal divider */}
-      <div className="mt-4 flex items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-          {tool.mcpSupport && <Badge tone="brand">{t.common.mcp}</Badge>}
-          {tool.openSource && <Badge tone="success">{t.common.openSource}</Badge>}
-          {tool.localFirst && <Badge tone="neutral">{t.common.local}</Badge>}
-          {!(tool.openSource && tool.pricing === "open-source") && (
-            <Badge tone="outline">{t.pricing[tool.pricing]}</Badge>
-          )}
-        </div>
-
-        <div className="flex items-center gap-2 shrink-0 text-[11px] text-subtle-foreground font-mono num">
-          {tool.githubStars > 0 ? (
-            <span className="inline-flex items-center gap-1" title={t.tool.starsLabel}>
-              <Star className="h-3.5 w-3.5 text-warning" weight="fill" />
-              {formatCompactNumber(tool.githubStars)}
-            </span>
-          ) : (
-            <span className="inline-flex items-center gap-1" title={t.tool.visitsLabel}>
-              <Eye className="h-3.5 w-3.5" />
-              {formatCompactNumber(tool.visits)}
-            </span>
-          )}
-
-          <button
-            type="button"
-            onClick={onLike}
-            disabled={pending}
-            aria-label={`${t.explore.like} ${tool.name}`}
-            className={cn(
-              "inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-mono transition-colors cursor-pointer num",
-              liked
-                ? "bg-destructive-soft text-destructive"
-                : "text-subtle-foreground hover:bg-hover hover:text-foreground",
-            )}
-          >
-            <Heart className="h-3.5 w-3.5" weight={liked ? "fill" : "regular"} />
-            <span>{likes}</span>
-          </button>
         </div>
       </div>
     </article>
@@ -325,32 +244,35 @@ export function ToolCard({ tool }: { tool: ToolDTO }) {
 }
 
 /**
- * Unified Compact List Row — sits inside a single elevated list surface with
- * crisp hairline dividers (Raycast Extensions directory style).
+ * Clean Compact List Row — sits inside a single hairline surface with crisp row dividers.
  */
 export function ToolCompactRow({ tool }: { tool: ToolDTO }) {
   const { locale, t } = useI18n();
   const { likes, liked, pending, onLike } = useLikeAction(tool);
 
-  const tagline = locale === "en" ? tool.taglineEn || tool.tagline : tool.tagline;
-  const categoryName = locale === "en" ? tool.categoryNameEn : tool.categoryName;
-  const healthLabel = t.explore[tool.healthStatus];
+  const tagline = localize(locale, tool.tagline, tool.taglineEn);
+  const categoryName = localize(locale, tool.categoryName, tool.categoryNameEn);
 
   return (
     <article className="@container group flex items-center gap-3.5 px-4 py-3 transition-colors duration-150 hover:bg-hover">
       <Link
         to="/tool/$slug"
         params={{ slug: tool.slug }}
-        className="flex min-w-0 flex-1 items-center gap-3.5"
+        className="flex min-w-0 flex-1 items-center gap-3"
       >
-        <ToolIcon name={tool.name} url={tool.url} iconUrl={tool.iconUrl} size="sm" />
+        <ToolIcon
+          name={tool.name}
+          url={tool.url}
+          iconUrl={tool.iconUrl}
+          categorySlug={tool.categorySlug}
+          size="sm"
+        />
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex items-baseline gap-2 min-w-0">
             <h3 className="truncate text-[13.5px] font-semibold text-foreground group-hover:text-brand-signal transition-colors">
               {tool.name}
             </h3>
-            <HealthDot status={tool.healthStatus} label={healthLabel} />
-            <span className="hidden @[480px]:inline shrink-0 text-[11px] text-subtle-foreground">
+            <span className="hidden @[480px]:inline shrink-0 text-[11.5px] text-subtle-foreground">
               {categoryName}
             </span>
           </div>
@@ -358,18 +280,15 @@ export function ToolCompactRow({ tool }: { tool: ToolDTO }) {
         </div>
       </Link>
 
-      <div className="hidden @[560px]:flex items-center gap-1.5 shrink-0">
-        {tool.mcpSupport && <Badge tone="brand">{t.common.mcp}</Badge>}
-        {tool.openSource && <Badge tone="success">{t.common.openSource}</Badge>}
-        {!(tool.openSource && tool.pricing === "open-source") && (
-          <Badge tone="outline">{t.pricing[tool.pricing]}</Badge>
-        )}
+      <div className="hidden @[640px]:flex items-center gap-2 shrink-0 text-[11.5px] text-subtle-foreground">
+        {tool.mcpSupport && <span className="font-mono">MCP</span>}
+        {tool.openSource && <span>{t.common.openSource}</span>}
       </div>
 
-      <div className="flex items-center gap-2 shrink-0">
+      <div className="flex items-center gap-2 shrink-0 font-mono text-[11.5px] text-subtle-foreground num">
         {tool.githubStars > 0 && (
-          <span className="hidden @[440px]:inline-flex items-center gap-1 font-mono text-[11px] text-subtle-foreground num">
-            <Star className="h-3.5 w-3.5 text-warning" weight="fill" />
+          <span className="hidden @[560px]:inline-flex items-center gap-1">
+            <Star className="h-3 w-3" weight="fill" />
             {formatCompactNumber(tool.githubStars)}
           </span>
         )}
@@ -379,14 +298,14 @@ export function ToolCompactRow({ tool }: { tool: ToolDTO }) {
           disabled={pending}
           aria-label={`${t.explore.like} ${tool.name}`}
           className={cn(
-            "inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-mono cursor-pointer transition-colors num",
+            "inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition-colors cursor-pointer",
             liked
               ? "bg-destructive-soft text-destructive"
-              : "text-subtle-foreground hover:bg-active hover:text-foreground",
+              : "text-subtle-foreground hover:bg-hover hover:text-foreground",
           )}
         >
           <Heart className="h-3.5 w-3.5" weight={liked ? "fill" : "regular"} />
-          {likes}
+          <span>{likes}</span>
         </button>
         <a
           href={tool.url}
@@ -394,7 +313,7 @@ export function ToolCompactRow({ tool }: { tool: ToolDTO }) {
           rel="noopener noreferrer"
           onClick={() => recordVisitBeacon(tool.id)}
           aria-label={`${t.explore.visit} ${tool.name}`}
-          className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-border-subtle bg-surface text-subtle-foreground hover:border-border-strong hover:text-foreground transition-colors"
+          className="inline-flex h-7 w-7 items-center justify-center rounded text-subtle-foreground hover:bg-hover hover:text-foreground transition-colors"
         >
           <ArrowUpRight className="h-3.5 w-3.5" />
         </a>

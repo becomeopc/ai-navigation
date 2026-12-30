@@ -4,7 +4,7 @@ import {
   MagnifyingGlass,
   PlugsConnected,
   Plus,
-  Sparkle,
+  Stack,
   Trophy,
   X,
 } from "@phosphor-icons/react";
@@ -63,7 +63,7 @@ export function CommandPalette({
 
   const quickLinks = [
     { to: "/", label: t.nav.explore, icon: Compass },
-    { to: "/discover", label: t.nav.discover, icon: Sparkle },
+    { to: "/discover", label: t.nav.discover, icon: Stack },
     { to: "/rankings", label: t.nav.rankings, icon: Trophy },
     { to: "/mcp", label: t.nav.mcp, icon: PlugsConnected },
     { to: "/submit", label: t.nav.submit, icon: Plus },
@@ -192,7 +192,7 @@ export function CommandPalette({
                   className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-[13px] font-medium text-brand-signal hover:bg-brand-soft transition-colors cursor-pointer"
                 >
                   <span className="flex items-center gap-2 truncate">
-                    <Sparkle className="h-4 w-4 shrink-0" weight="duotone" />
+                    <Stack className="h-4 w-4 shrink-0" weight="duotone" />
                     <span className="truncate">
                       {formatMessage(t.command.askAiAction, { query: debouncedQuery })}
                     </span>

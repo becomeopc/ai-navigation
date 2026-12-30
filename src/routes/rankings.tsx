@@ -22,9 +22,9 @@ import { useMemo, useState } from "react";
 import { z } from "zod";
 import { HealthDot, recordVisitBeacon } from "~/components/explore/ToolCard";
 import { ToolIcon } from "~/components/explore/ToolIcon";
-import { Badge } from "~/components/ui/badge";
 import { TabsList, TabsRoot, TabTrigger } from "~/components/ui/tabs";
 import { useI18n } from "~/i18n/context";
+import { localize } from "~/i18n/messages";
 import { cn } from "~/lib/cn";
 import type { ToolDTO } from "~/lib/types";
 import { getRankingsDataFn } from "~/server/functions";
@@ -70,7 +70,6 @@ function RankingsPage() {
   const [globalFilter, setGlobalFilter] = useState("");
 
   const topThree = items.slice(0, 3);
-  const leaderMetric = Math.max(1, ...topThree.map((item) => getBoardMetricValue(item, board)));
   const showPodium =
     globalFilter.trim().length === 0 && sorting.length === 0 && topThree.length >= 3;
 
@@ -112,7 +111,11 @@ function RankingsPage() {
                     {tool.name}
                   </span>
                   <HealthDot status={tool.healthStatus} label={t.explore[tool.healthStatus]} />
-                  {tool.mcpSupport && <Badge tone="brand">MCP</Badge>}
+                  {tool.mcpSupport && (
+                    <span className="rounded border border-border px-1 py-px font-mono text-[10px] text-muted-foreground">
+                      MCP
+                    </span>
+                  )}
                 </div>
                 <p className="text-xs text-muted-foreground truncate max-w-[320px]">
                   {locale === "en" ? tool.taglineEn || tool.tagline : tool.tagline}
@@ -135,9 +138,9 @@ function RankingsPage() {
         accessorKey: "pricing",
         header: t.rankings.colPricing,
         cell: ({ row }) => (
-          <Badge tone={row.original.openSource ? "success" : "outline"}>
+          <span className="text-xs text-muted-foreground whitespace-nowrap">
             {t.pricing[row.original.pricing]}
-          </Badge>
+          </span>
         ),
       },
       {
@@ -148,7 +151,7 @@ function RankingsPage() {
           <span className="inline-flex items-center justify-end gap-1 font-mono text-xs text-foreground-secondary num w-full">
             {row.original.githubStars > 0 ? (
               <>
-                <Star className="h-3.5 w-3.5 text-warning" weight="fill" />
+                <Star className="h-3 w-3 text-subtle-foreground" weight="fill" />
                 {row.original.githubStars.toLocaleString()}
               </>
             ) : (
@@ -223,223 +226,200 @@ function RankingsPage() {
   });
 
   return (
-    <div className="relative">
-      <div
-        aria-hidden="true"
-        className="masthead-grid pointer-events-none absolute inset-x-0 top-0 h-52"
-      />
+    <div className="container-app max-w-[1160px] py-8 space-y-7">
+      {/* Header + Controls */}
+      <header className="space-y-4 border-b border-border pb-5">
+        <div className="space-y-1.5">
+          <h1 className="text-[26px] sm:text-[30px] font-semibold tracking-tight text-foreground">
+            {t.rankings.title}
+          </h1>
+          <p className="text-sm text-muted-foreground max-w-2xl">{t.rankings.subtitle}</p>
+        </div>
 
-      <div className="container-app relative max-w-[1160px] py-8 space-y-7">
-        {/* Header + Controls */}
-        <header className="space-y-4">
-          <div className="space-y-1.5">
-            <h1 className="text-[26px] sm:text-[30px] font-semibold tracking-tight text-foreground">
-              {t.rankings.title}
-            </h1>
-            <p className="text-sm text-muted-foreground max-w-2xl">{t.rankings.subtitle}</p>
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <TabsRoot
+            value={board}
+            onValueChange={(next) => {
+              setSorting([]);
+              void navigate({
+                search: { board: next as "popular" | "stars" | "mcp" | "newest" },
+                replace: true,
+              });
+            }}
+          >
+            <TabsList className="overflow-x-auto max-w-full">
+              <TabTrigger value="popular">{t.rankings.boardPopular}</TabTrigger>
+              <TabTrigger value="stars">{t.rankings.boardStars}</TabTrigger>
+              <TabTrigger value="mcp">{t.rankings.boardMcp}</TabTrigger>
+              <TabTrigger value="newest">{t.rankings.boardNewest}</TabTrigger>
+            </TabsList>
+          </TabsRoot>
+
+          <div className="relative w-full sm:w-72">
+            <MagnifyingGlass className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-subtle-foreground" />
+            <input
+              type="search"
+              value={globalFilter}
+              onChange={(e) => setGlobalFilter(e.target.value)}
+              placeholder={t.rankings.filterPlaceholder}
+              className="h-9 w-full rounded-xl border border-border bg-field pl-9 pr-3 text-[13px] text-foreground placeholder:text-subtle-foreground shadow-xs focus:border-brand-signal focus:outline-none"
+            />
           </div>
+        </div>
+      </header>
 
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <TabsRoot
-              value={board}
-              onValueChange={(next) => {
-                setSorting([]);
-                void navigate({
-                  search: { board: next as "popular" | "stars" | "mcp" | "newest" },
-                  replace: true,
-                });
-              }}
-            >
-              <TabsList className="overflow-x-auto max-w-full">
-                <TabTrigger value="popular">{t.rankings.boardPopular}</TabTrigger>
-                <TabTrigger value="stars">{t.rankings.boardStars}</TabTrigger>
-                <TabTrigger value="mcp">{t.rankings.boardMcp}</TabTrigger>
-                <TabTrigger value="newest">{t.rankings.boardNewest}</TabTrigger>
-              </TabsList>
-            </TabsRoot>
-
-            <div className="relative w-full sm:w-72">
-              <MagnifyingGlass className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-subtle-foreground" />
-              <input
-                type="search"
-                value={globalFilter}
-                onChange={(e) => setGlobalFilter(e.target.value)}
-                placeholder={t.rankings.filterPlaceholder}
-                className="h-9 w-full rounded-xl border border-border bg-field pl-9 pr-3 text-[13px] text-foreground placeholder:text-subtle-foreground shadow-xs focus:border-brand-signal focus:outline-none"
-              />
-            </div>
-          </div>
-        </header>
-
-        {/* Top-3 Podium Highlight Trio */}
-        {showPodium && (
-          <section className="space-y-3">
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-subtle-foreground">
-              {t.rankings.topPodiumTitle}
-            </h2>
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-              {topThree.map((tool, index) => {
-                const rank = index + 1;
-                const metric = getBoardMetricValue(tool, board);
-                const ratio = Math.max(8, Math.round((metric / leaderMetric) * 100));
-                const tagline = locale === "en" ? tool.taglineEn || tool.tagline : tool.tagline;
-                const isStarBoard = board === "stars" || (board === "mcp" && tool.githubStars > 0);
-                return (
-                  <article
-                    key={tool.id}
-                    className="card-tactile group flex flex-col justify-between rounded-2xl p-5 space-y-4"
-                  >
-                    <div className="space-y-3">
-                      <div className="flex items-center justify-between gap-2">
-                        <span
-                          className={cn(
-                            "inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-mono text-[11px] font-semibold num",
-                            rank === 1
-                              ? "border border-brand-border bg-brand-soft text-brand-signal"
-                              : "bg-muted text-foreground-secondary",
-                          )}
-                        >
-                          <span>#{String(rank).padStart(2, "0")}</span>
-                          {rank === 1 && (
-                            <span className="font-sans font-medium">
-                              · {t.rankings.relativeLeader}
-                            </span>
-                          )}
-                        </span>
-                        <a
-                          href={tool.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          onClick={() => recordVisitBeacon(tool.id)}
-                          aria-label={`${t.explore.visit} ${tool.name}`}
-                          className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-subtle-foreground hover:bg-hover hover:text-foreground transition-colors"
-                        >
-                          <ArrowUpRight className="h-3.5 w-3.5" />
-                        </a>
-                      </div>
-
-                      <Link
-                        to="/tool/$slug"
-                        params={{ slug: tool.slug }}
-                        className="flex items-start gap-3"
-                      >
-                        <ToolIcon
-                          name={tool.name}
-                          url={tool.url}
-                          iconUrl={tool.iconUrl}
-                          size="md"
-                        />
-                        <div className="min-w-0">
-                          <h3 className="truncate text-[15px] font-semibold text-foreground group-hover:text-brand-signal transition-colors">
-                            {tool.name}
-                          </h3>
-                          <p className="text-[11.5px] text-subtle-foreground truncate">
-                            {locale === "en" ? tool.categoryNameEn : tool.categoryName}
-                          </p>
-                        </div>
-                      </Link>
-
-                      <p className="line-clamp-2 text-[12.5px] leading-relaxed text-muted-foreground min-h-[38px]">
-                        {tagline}
-                      </p>
-                    </div>
-
-                    {/* Tabular primary metric + pure CSS proportional bar */}
-                    <div className="space-y-2 pt-1">
-                      <div className="flex items-baseline justify-between gap-2">
-                        <span className="inline-flex items-center gap-1.5 font-mono text-[18px] font-semibold text-foreground num">
-                          {isStarBoard ? (
-                            <Star className="h-4 w-4 text-warning" weight="fill" />
-                          ) : (
-                            <Eye className="h-4 w-4 text-subtle-foreground" />
-                          )}
-                          {metric.toLocaleString()}
-                        </span>
-                        <span className="inline-flex items-center gap-1 font-mono text-[11px] text-subtle-foreground num">
-                          <Heart className="h-3.5 w-3.5" />
-                          {tool.likes}
-                        </span>
-                      </div>
-                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
-                        <div
-                          className={cn(
-                            "h-full rounded-full transition-all duration-300",
-                            rank === 1 ? "bg-brand" : "bg-foreground/35",
-                          )}
-                          style={{ width: `${ratio}%` }}
-                        />
-                      </div>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
-          </section>
-        )}
-
-        {/* Full Leaderboard TanStack Table */}
+      {/* Top-3 Editorial Leaders Strip (no clipped bar, no decorative progress meters) */}
+      {showPodium && (
         <section className="space-y-3">
-          <div className="flex items-center justify-between">
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-subtle-foreground">
-              {t.rankings.allRankingsTitle}
-            </h2>
-            <span className="font-mono text-xs text-subtle-foreground num">
-              {table.getRowModel().rows.length} / {items.length}
-            </span>
-          </div>
+          <h2 className="text-[13px] font-medium text-muted-foreground">
+            {t.rankings.topPodiumTitle}
+          </h2>
+          <div className="editorial-frame overflow-hidden rounded-lg grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-border">
+            {topThree.map((tool, index) => {
+              const rank = index + 1;
+              const isLeader = rank === 1;
+              const metric = getBoardMetricValue(tool, board);
+              const tagline = localize(locale, tool.tagline, tool.taglineEn);
+              const categoryName = localize(locale, tool.categoryName, tool.categoryNameEn);
+              const isStarBoard = board === "stars" || (board === "mcp" && tool.githubStars > 0);
+              return (
+                <article
+                  key={tool.id}
+                  className="group flex flex-col justify-between p-5 space-y-4 transition-colors duration-150 hover:bg-hover"
+                >
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className={cn(
+                          "inline-flex items-center gap-1.5 rounded px-1.5 py-0.5 font-mono text-[11px] font-semibold num",
+                          isLeader
+                            ? "bg-primary text-primary-foreground"
+                            : "bg-shell text-muted-foreground",
+                        )}
+                      >
+                        #{rank}
+                      </span>
+                      <a
+                        href={tool.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={() => recordVisitBeacon(tool.id)}
+                        aria-label={`${t.explore.visit} ${tool.name}`}
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-md text-subtle-foreground transition-colors hover:bg-hover hover:text-foreground"
+                      >
+                        <ArrowUpRight className="h-3.5 w-3.5" />
+                      </a>
+                    </div>
 
-          <div className="overflow-x-auto rounded-2xl bg-surface shadow-[var(--elevation-sm)]">
-            <table className="w-full border-collapse text-left">
-              <thead>
-                {table.getHeaderGroups().map((hg) => (
-                  <tr key={hg.id} className="border-b border-border bg-shell/85">
-                    {hg.headers.map((header) => {
-                      const canSort = header.column.getCanSort();
-                      const sortDir = header.column.getIsSorted();
-                      const isNumeric = Boolean(
-                        (header.column.columnDef.meta as { numeric?: boolean } | undefined)
-                          ?.numeric,
-                      );
-                      return (
-                        <th
-                          key={header.id}
-                          onClick={canSort ? header.column.getToggleSortingHandler() : undefined}
-                          className={cn(
-                            "px-4 py-3 text-[11.5px] font-medium text-subtle-foreground whitespace-nowrap",
-                            canSort && "cursor-pointer select-none hover:text-foreground",
-                            isNumeric && "text-right",
-                          )}
-                        >
-                          <span
-                            className={cn(
-                              "inline-flex items-center gap-1",
-                              isNumeric && "justify-end",
-                            )}
-                          >
-                            {flexRender(header.column.columnDef.header, header.getContext())}
-                            {canSort && <SortIcon direction={sortDir} />}
-                          </span>
-                        </th>
-                      );
-                    })}
-                  </tr>
-                ))}
-              </thead>
-              <tbody className="divide-y divide-border-subtle">
-                {table.getRowModel().rows.map((row) => (
-                  <tr key={row.id} className="hover:bg-hover transition-colors">
-                    {row.getVisibleCells().map((cell) => (
-                      <td key={cell.id} className="px-4 py-3 align-middle">
-                        {flexRender(cell.column.columnDef.cell, cell.getContext())}
-                      </td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                    <Link
+                      to="/tool/$slug"
+                      params={{ slug: tool.slug }}
+                      className="flex items-center gap-3"
+                    >
+                      <ToolIcon
+                        name={tool.name}
+                        url={tool.url}
+                        iconUrl={tool.iconUrl}
+                        categorySlug={tool.categorySlug}
+                        size="md"
+                      />
+                      <div className="min-w-0">
+                        <h3 className="truncate text-[15px] font-semibold text-foreground transition-colors group-hover:text-brand-signal">
+                          {tool.name}
+                        </h3>
+                        <p className="text-[11.5px] text-subtle-foreground truncate">
+                          {categoryName}
+                        </p>
+                      </div>
+                    </Link>
+
+                    <p className="line-clamp-2 text-[12.5px] leading-relaxed text-muted-foreground text-pretty">
+                      {tagline}
+                    </p>
+                  </div>
+
+                  <div className="flex items-baseline justify-between gap-2 border-t border-border-subtle pt-3">
+                    <span className="inline-flex items-center gap-1.5 font-mono text-[14px] font-semibold text-foreground num">
+                      {isStarBoard ? (
+                        <Star className="h-3.5 w-3.5 text-subtle-foreground" weight="fill" />
+                      ) : (
+                        <Eye className="h-3.5 w-3.5 text-subtle-foreground" />
+                      )}
+                      {metric.toLocaleString()}
+                    </span>
+                    <span className="inline-flex items-center gap-1 font-mono text-[11.5px] text-subtle-foreground num">
+                      <Heart className="h-3.5 w-3.5" />
+                      {tool.likes}
+                    </span>
+                  </div>
+                </article>
+              );
+            })}
           </div>
         </section>
-      </div>
+      )}
+
+      {/* Full Leaderboard TanStack Table */}
+      <section className="space-y-3">
+        <div className="flex items-center justify-between">
+          <h2 className="text-[13px] font-medium text-muted-foreground">
+            {t.rankings.allRankingsTitle}
+          </h2>
+          <span className="font-mono text-xs text-subtle-foreground num">
+            {table.getRowModel().rows.length} / {items.length}
+          </span>
+        </div>
+
+        <div className="editorial-frame overflow-x-auto rounded-lg">
+          <table className="w-full border-collapse text-left">
+            <thead>
+              {table.getHeaderGroups().map((hg) => (
+                <tr key={hg.id} className="border-b border-border bg-shell/85">
+                  {hg.headers.map((header) => {
+                    const canSort = header.column.getCanSort();
+                    const sortDir = header.column.getIsSorted();
+                    const isNumeric = Boolean(
+                      (header.column.columnDef.meta as { numeric?: boolean } | undefined)?.numeric,
+                    );
+                    return (
+                      <th
+                        key={header.id}
+                        onClick={canSort ? header.column.getToggleSortingHandler() : undefined}
+                        className={cn(
+                          "px-4 py-3 text-[11.5px] font-medium text-subtle-foreground whitespace-nowrap",
+                          canSort && "cursor-pointer select-none hover:text-foreground",
+                          isNumeric && "text-right",
+                        )}
+                      >
+                        <span
+                          className={cn(
+                            "inline-flex items-center gap-1",
+                            isNumeric && "justify-end",
+                          )}
+                        >
+                          {flexRender(header.column.columnDef.header, header.getContext())}
+                          {canSort && <SortIcon direction={sortDir} />}
+                        </span>
+                      </th>
+                    );
+                  })}
+                </tr>
+              ))}
+            </thead>
+            <tbody className="divide-y divide-border-subtle">
+              {table.getRowModel().rows.map((row) => (
+                <tr key={row.id} className="hover:bg-hover transition-colors">
+                  {row.getVisibleCells().map((cell) => (
+                    <td key={cell.id} className="px-4 py-3 align-middle">
+                      {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
     </div>
   );
 }

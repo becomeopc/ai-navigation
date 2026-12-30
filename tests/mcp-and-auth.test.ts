@@ -1,16 +1,26 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { generateKeyPairSync } from "node:crypto";
+import { importJWK, SignJWT } from "jose";
 import { createDbContext, type DbContext } from "../src/db/index";
 import { seedDatabase } from "../src/db/seed";
 import {
   ADMIN_SESSION_COOKIE,
+  getRequestSession,
   isAdminRequest,
   issueAdminSessionToken,
+  requireAdminResponse,
   timingSafeStringEqual,
   verifyAdminSessionToken,
 } from "../src/server/auth";
 import { handleMcpRequest } from "../src/server/effect/mcp";
 import { checkRateLimit, resetRateLimitsForTests } from "../src/server/rate-limit";
 import { runWithRuntimeEnv } from "../src/server/runtime-env";
+import {
+  createSsoLoginResponse,
+  handleSsoCallback,
+  OIDC_TX_COOKIE,
+  sanitizeReturnTo,
+} from "../src/server/sso";
 
 let ctx: DbContext;
 
@@ -196,5 +206,217 @@ describe("Admin Auth (HttpOnly JWT + Bearer Token) & Rate Limiting", () => {
     expect(checkRateLimit("k1", { limit: 2, windowMs: 60_000 }).allowed).toBe(true);
     expect(checkRateLimit("k1", { limit: 2, windowMs: 60_000 }).allowed).toBe(true);
     expect(checkRateLimit("k1", { limit: 2, windowMs: 60_000 }).allowed).toBe(false);
+  });
+});
+
+function extractSetCookies(response: Response): string[] {
+  const headers = response.headers as Headers & { getSetCookie?: () => string[] };
+  if (typeof headers.getSetCookie === "function") {
+    return headers.getSetCookie();
+  }
+  const single = response.headers.get("set-cookie");
+  return single ? [single] : [];
+}
+
+function cookiePair(setCookieHeaders: string[], name: string): string {
+  const found = setCookieHeaders.find((c) => c.startsWith(`${name}=`));
+  return found ? (found.split(";")[0] ?? "") : "";
+}
+
+describe("BecomeOPC Main Site OIDC SSO", () => {
+  const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const privateJwk = { ...privateKey.export({ format: "jwk" }), kid: "becomeopc-test-key" };
+  const publicJwk = {
+    ...publicKey.export({ format: "jwk" }),
+    kid: "becomeopc-test-key",
+    use: "sig",
+    alg: "RS256",
+  };
+
+  const baseEnv = {
+    JWT_SECRET: "unit-test-secret-with-more-than-32-chars!!",
+    PUBLIC_ORIGIN: "https://ainav.becomeopc.com",
+    BECOMEOPC_ISSUER: "https://becomeopc.com/auth",
+    BECOMEOPC_CLIENT_ID: "ai-navigation",
+    BECOMEOPC_CLIENT_SECRET: "super-secret-oidc-client-secret",
+    ADMIN_EMAILS: "allowlisted@becomeopc.com",
+  };
+
+  async function signTestIdToken(claims: Record<string, unknown>): Promise<string> {
+    const signingKey = await importJWK(privateJwk, "RS256");
+    return new SignJWT(claims)
+      .setProtectedHeader({ alg: "RS256", kid: "becomeopc-test-key", typ: "JWT" })
+      .setIssuer(baseEnv.BECOMEOPC_ISSUER)
+      .setAudience(baseEnv.BECOMEOPC_CLIENT_ID)
+      .setIssuedAt()
+      .setExpirationTime("5m")
+      .sign(signingKey);
+  }
+
+  async function startSsoFlow(returnTo = "/admin") {
+    const loginRes = await createSsoLoginResponse(
+      new Request(
+        `https://ainav.becomeopc.com/api/auth/sso/login?return_to=${encodeURIComponent(returnTo)}`,
+      ),
+    );
+    expect(loginRes.status).toBe(302);
+    const authorizeUrl = new URL(loginRes.headers.get("location") ?? "");
+    const txCookie = cookiePair(extractSetCookies(loginRes), OIDC_TX_COOKIE);
+    expect(txCookie).toContain(`${OIDC_TX_COOKIE}=`);
+    return {
+      authorizeUrl,
+      txCookie,
+      state: authorizeUrl.searchParams.get("state") ?? "",
+      nonce: authorizeUrl.searchParams.get("nonce") ?? "",
+    };
+  }
+
+  it("sanitizes return_to and issues PKCE S256 authorize redirect", async () => {
+    expect(sanitizeReturnTo("/admin")).toBe("/admin");
+    expect(sanitizeReturnTo("https://evil.example")).toBe("/admin");
+    expect(sanitizeReturnTo("//evil.example/path")).toBe("/admin");
+    expect(sanitizeReturnTo("/admin\\bad")).toBe("/admin");
+
+    await runWithRuntimeEnv(baseEnv, async () => {
+      const { authorizeUrl } = await startSsoFlow("https://evil.example");
+      expect(authorizeUrl.origin + authorizeUrl.pathname).toBe(
+        "https://becomeopc.com/auth/authorize",
+      );
+      expect(authorizeUrl.searchParams.get("client_id")).toBe("ai-navigation");
+      expect(authorizeUrl.searchParams.get("redirect_uri")).toBe(
+        "https://ainav.becomeopc.com/api/auth/sso/callback",
+      );
+      expect(authorizeUrl.searchParams.get("code_challenge_method")).toBe("S256");
+      expect(authorizeUrl.searchParams.get("scope")).toContain("roles");
+    });
+  });
+
+  function fetchTarget(input: string | URL | Request): string {
+    if (typeof input === "string") return input;
+    if (input instanceof URL) return input.href;
+    return input.url;
+  }
+
+  function makeMockOidcFetch(accessToken: string, idToken: string): typeof fetch {
+    return (async (input: string | URL | Request) => {
+      const target = fetchTarget(input);
+      if (target === "https://becomeopc.com/auth/token") {
+        return Response.json({ access_token: accessToken, id_token: idToken });
+      }
+      if (target === "https://becomeopc.com/auth/jwks.json") {
+        return Response.json({ keys: [publicJwk] });
+      }
+      return new Response("not found", { status: 404 });
+    }) as typeof fetch;
+  }
+
+  it("authenticates main-site RBAC admins and allowlisted ADMIN_EMAILS, and blocks viewers with 403", async () => {
+    await runWithRuntimeEnv(baseEnv, async () => {
+      // 1. Main-site RBAC is_admin=true user
+      const rbacFlow = await startSsoFlow("/admin");
+      const rbacIdToken = await signTestIdToken({
+        sub: "usr_rbac_admin",
+        email: "ops@becomeopc.com",
+        email_verified: true,
+        name: "BecomeOPC Ops",
+        nonce: rbacFlow.nonce,
+        is_admin: true,
+        roles: ["super_admin"],
+      });
+
+      const rbacCb = await handleSsoCallback(
+        new Request(
+          `https://ainav.becomeopc.com/api/auth/sso/callback?code=code_1&state=${encodeURIComponent(rbacFlow.state)}&iss=${encodeURIComponent(baseEnv.BECOMEOPC_ISSUER)}`,
+          { headers: { cookie: rbacFlow.txCookie } },
+        ),
+        { fetchImpl: makeMockOidcFetch("acc_1", rbacIdToken) },
+      );
+      expect(rbacCb.status).toBe(302);
+      expect(rbacCb.headers.get("location")).toBe("/admin");
+      const rbacSessionCookie = cookiePair(extractSetCookies(rbacCb), ADMIN_SESSION_COOKIE);
+      const rbacReq = new Request("https://ainav.becomeopc.com/api/admin/tools", {
+        headers: { cookie: rbacSessionCookie },
+      });
+      const rbacSession = await getRequestSession(rbacReq);
+      expect(rbacSession?.role).toBe("admin");
+      expect(rbacSession?.provider).toBe("becomeopc");
+      expect(rbacSession?.email).toBe("ops@becomeopc.com");
+      expect(await requireAdminResponse(rbacReq)).toBeNull();
+
+      // 2. Non-admin BecomeOPC user becomes viewer -> 403 on /api/admin/*
+      const viewerFlow = await startSsoFlow("/admin");
+      const viewerIdToken = await signTestIdToken({
+        sub: "usr_viewer",
+        email: "viewer@example.com",
+        email_verified: true,
+        name: "Regular User",
+        nonce: viewerFlow.nonce,
+        is_admin: false,
+        roles: [],
+      });
+      const viewerCb = await handleSsoCallback(
+        new Request(
+          `https://ainav.becomeopc.com/api/auth/sso/callback?code=code_2&state=${encodeURIComponent(viewerFlow.state)}&iss=${encodeURIComponent(baseEnv.BECOMEOPC_ISSUER)}`,
+          { headers: { cookie: viewerFlow.txCookie } },
+        ),
+        { fetchImpl: makeMockOidcFetch("acc_2", viewerIdToken) },
+      );
+      const viewerCookie = cookiePair(extractSetCookies(viewerCb), ADMIN_SESSION_COOKIE);
+      const viewerReq = new Request("https://ainav.becomeopc.com/api/admin/tools", {
+        headers: { cookie: viewerCookie },
+      });
+      const viewerSession = await getRequestSession(viewerReq);
+      expect(viewerSession?.role).toBe("viewer");
+      expect(await isAdminRequest(viewerReq)).toBe(false);
+      const forbiddenRes = await requireAdminResponse(viewerReq);
+      expect(forbiddenRes?.status).toBe(403);
+
+      // 3. Allowlisted verified ADMIN_EMAILS user gets admin even without is_admin claim
+      const allowFlow = await startSsoFlow("/admin");
+      const allowIdToken = await signTestIdToken({
+        sub: "usr_allow",
+        email: "allowlisted@becomeopc.com",
+        email_verified: true,
+        nonce: allowFlow.nonce,
+      });
+      const allowCb = await handleSsoCallback(
+        new Request(
+          `https://ainav.becomeopc.com/api/auth/sso/callback?code=code_3&state=${encodeURIComponent(allowFlow.state)}&iss=${encodeURIComponent(baseEnv.BECOMEOPC_ISSUER)}`,
+          { headers: { cookie: allowFlow.txCookie } },
+        ),
+        { fetchImpl: makeMockOidcFetch("acc_3", allowIdToken) },
+      );
+      const allowCookie = cookiePair(extractSetCookies(allowCb), ADMIN_SESSION_COOKIE);
+      expect(
+        await isAdminRequest(
+          new Request("https://ainav.becomeopc.com/api/admin/tools", {
+            headers: { cookie: allowCookie },
+          }),
+        ),
+      ).toBe(true);
+    });
+  });
+
+  it("rejects tampered state and wrong issuer cleanly", async () => {
+    await runWithRuntimeEnv(baseEnv, async () => {
+      const flow = await startSsoFlow("/admin");
+      const badState = await handleSsoCallback(
+        new Request(
+          `https://ainav.becomeopc.com/api/auth/sso/callback?code=code_x&state=tampered&iss=${encodeURIComponent(baseEnv.BECOMEOPC_ISSUER)}`,
+          { headers: { cookie: flow.txCookie } },
+        ),
+      );
+      expect(badState.status).toBe(302);
+      expect(badState.headers.get("location")).toBe("/admin?auth_error=invalid_state");
+
+      const badIss = await handleSsoCallback(
+        new Request(
+          `https://ainav.becomeopc.com/api/auth/sso/callback?code=code_x&state=${encodeURIComponent(flow.state)}&iss=https://evil.example/auth`,
+          { headers: { cookie: flow.txCookie } },
+        ),
+      );
+      expect(badIss.status).toBe(302);
+      expect(badIss.headers.get("location")).toBe("/admin?auth_error=issuer_mismatch");
+    });
   });
 });

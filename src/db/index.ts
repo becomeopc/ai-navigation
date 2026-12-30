@@ -74,6 +74,7 @@ function getSchemaStatements(dialect: DbDialect): readonly string[] {
       description_en TEXT NOT NULL DEFAULT '',
       url TEXT NOT NULL UNIQUE,
       icon_url TEXT,
+      cover_url TEXT,
       category_id INTEGER NOT NULL REFERENCES categories(id) ON DELETE RESTRICT,
       resource_type TEXT NOT NULL DEFAULT 'app',
       pricing TEXT NOT NULL DEFAULT 'freemium',
@@ -257,6 +258,14 @@ async function ensureLocalDir(url: string): Promise<void> {
   }
 }
 
+async function ensureToolsCoverColumn(client: SqlClient): Promise<void> {
+  const cols = await client.execute("PRAGMA table_info(tools)");
+  const hasCover = cols.rows.some((r) => String(r.name) === "cover_url");
+  if (!hasCover) {
+    await client.execute("ALTER TABLE tools ADD COLUMN cover_url TEXT");
+  }
+}
+
 export async function initializeSchema(
   client: SqlClient,
   url: string,
@@ -266,6 +275,7 @@ export async function initializeSchema(
   if (dialect === "d1") {
     // Single atomic round-trip on Cloudflare D1 (D1 manages WAL/durability natively)
     await client.batch([...statements], "write");
+    await ensureToolsCoverColumn(client);
     return;
   }
 
@@ -280,6 +290,7 @@ export async function initializeSchema(
   for (const sql of statements) {
     await client.execute(sql);
   }
+  await ensureToolsCoverColumn(client);
 }
 
 async function createLibsqlClient(url: string, authToken?: string): Promise<SqlClient> {

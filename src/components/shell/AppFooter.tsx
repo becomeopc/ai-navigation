@@ -9,8 +9,8 @@ export function AppFooter({
   footerLinks: FooterLinkDTO[];
 }) {
   return (
-    <footer className="mt-8 border-t border-border-subtle bg-shell/50">
-      <div className="container-app py-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between text-xs text-muted-foreground">
+    <footer className="mt-12 border-t border-border-subtle">
+      <div className="container-app py-7 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between text-xs text-muted-foreground">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
           <span className="font-medium text-foreground-secondary">{settings.copyright}</span>
           {settings.icpBeian && (

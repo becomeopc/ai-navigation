@@ -1,10 +1,12 @@
 import { type DbContext, type SqlInput, sqlVectorExpr, toSqlBool } from "./index";
 import {
+  CURATED_CATALOG_VERSION,
   DEFAULT_CATEGORIES,
   DEFAULT_DATA_SOURCES,
   DEFAULT_FOOTER_LINKS,
   DEFAULT_SETTINGS,
   DEFAULT_TOOLS,
+  RETIRED_TOOL_SLUGS,
 } from "./seed-data";
 import { buildToolEmbeddingText, computeLocalVector, serializeVectorLiteral } from "./vectors";
 
@@ -25,10 +27,12 @@ async function runInBatches(ctx: DbContext, statements: SqlInput[]): Promise<voi
 }
 
 /**
- * Idempotently seeds categories, 2026 curated tools (with FTS5 + vectors),
+ * Idempotently seeds categories, late-2026 curated tools (with covers, FTS5 + vectors),
  * built-in data sources, site settings, and footer links.
- * Uses chunked batches so cold-start initialization on Cloudflare D1 completes
- * in ~5 atomic round-trips instead of 100+ sequential queries.
+ * Uses a `catalogVersion` marker in `settings` so:
+ * - Already up-to-date databases perform ZERO write batches on cold starts.
+ * - Existing production D1/SQLite databases cleanly auto-upgrade once when the curated
+ *   catalog is refreshed (pruning retired/acquired tools & noisy raw model dumps).
  */
 export async function seedDatabase(
   ctx: DbContext,
@@ -39,28 +43,37 @@ export async function seedDatabase(
   const vecExpr = sqlVectorExpr(ctx);
 
   if (!options.force) {
-    // Single lightweight read first so Worker cold starts incur zero D1 writes when already seeded
+    // Single lightweight read so Worker cold starts incur zero D1 writes when already up to date
     const countsRes = await client.execute(
       `SELECT
         (SELECT COUNT(*) FROM tools) AS tools_cnt,
-        (SELECT COUNT(*) FROM data_sources) AS sources_cnt`,
+        (SELECT COUNT(*) FROM data_sources) AS sources_cnt,
+        (SELECT value FROM settings WHERE key = 'catalogVersion') AS catalog_ver`,
     );
     const toolsCount = Number(countsRes.rows[0]?.tools_cnt ?? 0);
     const sourcesCount = Number(countsRes.rows[0]?.sources_cnt ?? 0);
+    const catalogVer = String(countsRes.rows[0]?.catalog_ver ?? "");
 
-    if (sourcesCount < DEFAULT_DATA_SOURCES.length) {
-      await runInBatches(
-        ctx,
-        DEFAULT_DATA_SOURCES.map((src) => ({
-          sql: `INSERT INTO data_sources (slug, name, kind, endpoint, config_json, enabled, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, 1, ?, ?)
-                ON CONFLICT(slug) DO NOTHING`,
-          args: [src.slug, src.name, src.kind, src.endpoint, JSON.stringify(src.config), now, now],
-        })),
-      );
-    }
-
-    if (toolsCount > 0) {
+    if (toolsCount > 0 && catalogVer === CURATED_CATALOG_VERSION) {
+      if (sourcesCount < DEFAULT_DATA_SOURCES.length) {
+        await runInBatches(
+          ctx,
+          DEFAULT_DATA_SOURCES.map((src) => ({
+            sql: `INSERT INTO data_sources (slug, name, kind, endpoint, config_json, enabled, created_at, updated_at)
+                  VALUES (?, ?, ?, ?, ?, 1, ?, ?)
+                  ON CONFLICT(slug) DO NOTHING`,
+            args: [
+              src.slug,
+              src.name,
+              src.kind,
+              src.endpoint,
+              JSON.stringify(src.config),
+              now,
+              now,
+            ],
+          })),
+        );
+      }
       return {
         categories: 0,
         tools: toolsCount,
@@ -98,13 +111,34 @@ export async function seedDatabase(
     })),
   );
 
+  // 2. Remove retired/acquired tools and low-signal raw auto-synced dumps before upserting fresh catalog
+  const cleanupStatements: SqlInput[] = [
+    ...RETIRED_TOOL_SLUGS.map((slug) => ({
+      sql: "DELETE FROM tools WHERE slug = ?",
+      args: [slug],
+    })),
+    {
+      sql: `DELETE FROM tools
+            WHERE (slug LIKE 'or-%-batch' OR slug LIKE 'or-%-tee' OR slug LIKE 'or-%-free' OR slug LIKE 'hf-model-%-gguf%' OR slug LIKE 'hf-space-%')
+              AND featured = 0`,
+      args: [],
+    },
+    {
+      sql: `DELETE FROM tools
+            WHERE source_name = 'github-sync'
+              AND slug IN ('gh-hermes-agent-1024554267', 'gh-cua-925270205', 'gh-qwen-code-1008713177', 'gh-career-ops-1201476594', 'gh-worldmonitor-1130564872', 'gh-dsh-go-1432967563', 'gh-nocobase-306829688', 'gh-funasr-569959091')`,
+      args: [],
+    },
+  ];
+  await runInBatches(ctx, cleanupStatements);
+
   const catRows = await client.execute("SELECT id, slug FROM categories");
   const catMap = new Map<string, number>();
   for (const row of catRows.rows) {
     catMap.set(String(row.slug), Number(row.id));
   }
 
-  // 2. Upsert curated 2026 tools with portable/native vectors in chunked batches
+  // 3. Upsert curated late-2026 tools with covers + portable/native vectors in chunked batches
   const toolStatements: SqlInput[] = [];
   for (const tool of DEFAULT_TOOLS) {
     const categoryId = catMap.get(tool.categorySlug);
@@ -131,14 +165,14 @@ export async function seedDatabase(
 
     toolStatements.push({
       sql: `INSERT INTO tools (
-              slug, name, tagline, tagline_en, description, description_en, url, icon_url,
+              slug, name, tagline, tagline_en, description, description_en, url, icon_url, cover_url,
               category_id, resource_type, pricing, tags_json, platforms_json, capabilities_json,
               open_source, mcp_support, api_available, local_first, chinese_friendly,
               github_repo, github_stars, license, install_command, docs_url, llms_txt_url,
               status, featured, editorial_note, source_name, health_status, visits, likes,
               vec_local, created_at, updated_at
             ) VALUES (
-              ?, ?, ?, ?, ?, ?, ?, ?,
+              ?, ?, ?, ?, ?, ?, ?, ?, ?,
               ?, ?, ?, ?, ?, ?,
               ?, ?, ?, ?, ?,
               ?, ?, ?, ?, ?, ?,
@@ -152,6 +186,7 @@ export async function seedDatabase(
               description = excluded.description,
               description_en = excluded.description_en,
               url = excluded.url,
+              cover_url = excluded.cover_url,
               category_id = excluded.category_id,
               resource_type = excluded.resource_type,
               pricing = excluded.pricing,
@@ -171,6 +206,8 @@ export async function seedDatabase(
               llms_txt_url = excluded.llms_txt_url,
               featured = excluded.featured,
               editorial_note = excluded.editorial_note,
+              visits = MAX(tools.visits, excluded.visits),
+              likes = MAX(tools.likes, excluded.likes),
               vec_local = excluded.vec_local,
               updated_at = excluded.updated_at`,
       args: [
@@ -182,6 +219,7 @@ export async function seedDatabase(
         tool.descriptionEn,
         tool.url,
         null,
+        tool.coverUrl ?? null,
         categoryId,
         tool.resourceType,
         tool.pricing,
@@ -211,10 +249,10 @@ export async function seedDatabase(
   }
   await runInBatches(ctx, toolStatements);
 
-  // 3. Rebuild FTS5 index atomically from live tools + categories
+  // 4. Rebuild FTS5 index atomically from live tools + categories
   await rebuildFtsIndex(ctx);
 
-  // 4. Upsert default data sources, settings, and footer links in a single batch
+  // 5. Upsert default data sources, settings, catalogVersion marker, and footer links
   const metaStatements: SqlInput[] = [
     ...DEFAULT_DATA_SOURCES.map((src) => ({
       sql: `INSERT INTO data_sources (slug, name, kind, endpoint, config_json, enabled, created_at, updated_at)
@@ -233,6 +271,12 @@ export async function seedDatabase(
             ON CONFLICT(key) DO NOTHING`,
       args: [key, value, now],
     })),
+    {
+      sql: `INSERT INTO settings (key, value, updated_at)
+            VALUES ('catalogVersion', ?, ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+      args: [CURATED_CATALOG_VERSION, now],
+    },
     ...DEFAULT_FOOTER_LINKS.map((link) => ({
       sql: `INSERT INTO footer_links (title, url, sort_order, is_external, created_at)
             VALUES (?, ?, ?, 1, ?)
