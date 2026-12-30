@@ -57,6 +57,21 @@ claude mcp add --transport http ai-nav https://ainav.becomeopc.com/api/mcp
 Exposed MCP tools: `search_tools`, `get_tool`, `list_categories`, `recommend_stack`, `trending_tools`, `submit_tool`.
 Exposed MCP resources: `ainav://catalog/summary`, `ainav://categories`, `ainav://trending`.
 
+## Submit a Tool
+
+AI Nav is a curated index, and submissions go through the built-in review queue. GitHub issues are for bug reports and feature requests, not tool submissions.
+
+- **Humans**: submit at [ainav.becomeopc.com/submit](https://ainav.becomeopc.com/submit). Paste the official site or GitHub repo URL and the form auto-fills the icon, summary and open-source info; confirm the category, pricing and one-liner, then submit for review.
+- **Agents**: call the MCP tool `submit_tool` on `https://ainav.becomeopc.com/api/mcp`.
+
+Review criteria:
+
+- The product is live and publicly reachable, with an official site (not only a marketplace listing or a social page).
+- It fits one of the existing categories. AI Nav indexes tools and services; other directories and link collections are out of scope.
+- Name, category, pricing and description are accurate. Self-submissions are welcome — please disclose the affiliation.
+
+Approved submissions appear in the catalog after admin review.
+
 ## Deployment
 
 ### Docker (Self-Hosted Single File SQLite)
